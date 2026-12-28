@@ -16,6 +16,7 @@ export interface BackendShipPayload {
   shipId: string;
   name: string;
   destination: string;
+  waypoint: [number, number] | null; // visited before the destination
   position: { lat: number; long: number };
   speed: number;
   heading: number;

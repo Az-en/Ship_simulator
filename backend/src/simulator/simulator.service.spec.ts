@@ -1,5 +1,6 @@
 import { PortsService } from '../ports/ports.service';
 import { ShipRoutingService } from '../ship-routing/ship-routing.service';
+import { calculateDistanceKm } from '../utils/geoMath';
 import { AlertStatus, AlertType } from './alerts/alert.model';
 import { AlertsService } from './alerts/alerts.service';
 import { Status } from './ship/ship.model';
@@ -149,6 +150,73 @@ describe('SimulatorService', () => {
     service.handleDirectiveResume('MV-3');
     service.tick();
     expect(ship('MV-3').getPosition()).not.toEqual(before);
+  });
+
+  describe('waypoints', () => {
+    const waypoint: [number, number] = [26.4, 52.5];
+
+    it('sails through the waypoint, then on to the original port', () => {
+      const port = ship('MV-3').getPath()!.at(-1);
+      service.handleDirectiveStop('MV-3');
+      expect(service.handleDirectiveWaypoint('MV-3', waypoint)).toMatchObject({
+        status: 'Diverted',
+      });
+      expect(inSnapshot('MV-3')).toMatchObject({ waypoint, speed: 16 });
+      expect(ship('MV-3').getPath()).toContainEqual(waypoint);
+
+      let closestKm = Infinity;
+      for (let i = 0; i < 2000 && !ship('MV-3').isArrived(); i++) {
+        service.tick();
+        const { lat, long } = ship('MV-3').getPosition();
+        closestKm = Math.min(
+          closestKm,
+          calculateDistanceKm(
+            { lat, lng: long },
+            { lat: waypoint[0], lng: waypoint[1] },
+          ),
+        );
+      }
+      expect(closestKm).toBeLessThan(0.5); // one tick is about 0.5 km
+      expect(ship('MV-3').isArrived()).toBe(true);
+      expect(ship('MV-3').getCoordinates()).toEqual(port);
+      expect(ship('MV-3').getWaypoint()).toBeNull();
+    });
+
+    it('refuses points on land or inside a zone and keeps the old route', () => {
+      service.handleNewArea(around(...waypoint, 0.1));
+      const path = [...ship('MV-3').getPath()!];
+      expect(service.handleDirectiveWaypoint('MV-3', [24, 45])).toHaveProperty(
+        'error',
+      );
+      expect(service.handleDirectiveWaypoint('MV-3', waypoint)).toHaveProperty(
+        'error',
+      );
+      expect(ship('MV-3').getPath()).toEqual(path);
+      expect(ship('MV-3').getWaypoint()).toBeNull();
+    });
+
+    it('keeps the waypoint when a zone only blocks the way to it', async () => {
+      service.handleDirectiveWaypoint('MV-3', waypoint);
+      const [lat, lng] = ship('MV-3').getPath()![3];
+      service.handleNewArea(around(lat, lng, 0.05));
+      await backgroundWork();
+      expect(ship('MV-3').getPath()).toContainEqual(waypoint);
+    });
+
+    it('drops the waypoint when a zone covers it', async () => {
+      service.handleDirectiveWaypoint('MV-3', waypoint);
+      service.handleNewArea(around(...waypoint, 0.1));
+      await backgroundWork();
+      expect(ship('MV-3').getWaypoint()).toBeNull();
+      expect(ship('MV-3').isStranded()).toBe(false);
+    });
+
+    it('drops the waypoint when a new port is set', () => {
+      service.handleDirectiveWaypoint('MV-3', waypoint);
+      service.handleDirectiveNewCourse('MV-3', 'DOH-1');
+      expect(ship('MV-3').getWaypoint()).toBeNull();
+      expect(ship('MV-3').getPath()).not.toContainEqual(waypoint);
+    });
   });
 
   it('moves a zone when it is edited', () => {

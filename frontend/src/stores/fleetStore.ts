@@ -15,6 +15,7 @@ interface InitialState {
   alerts: Alert[];
   roleState: ServerRoleState;
   running: boolean;
+  timeScale: number;
 }
 
 interface FleetState {
@@ -23,9 +24,12 @@ interface FleetState {
   restrictedZones: RestrictedZone[];
   isConnected: boolean;
   isRunning: boolean;
+  timeScale: number; // simulated seconds per real second
   selectedShipId: string | null;
+  isPickingWaypoint: boolean; // the next map click sets a waypoint
   initSocket: () => void;
   setSelectedShipId: (id: string | null) => void;
+  setIsPickingWaypoint: (isPicking: boolean) => void;
 }
 
 function toShip(incoming: BackendShipPayload, previous?: ShipConfig): ShipConfig {
@@ -44,9 +48,13 @@ export const useFleetStore = create<FleetState>()((set, get) => ({
   restrictedZones: [],
   isConnected: false,
   isRunning: false,
+  timeScale: 1,
   selectedShipId: null,
+  isPickingWaypoint: false,
 
-  setSelectedShipId: (id) => set({ selectedShipId: id }),
+  setSelectedShipId: (id) =>
+    set({ selectedShipId: id, isPickingWaypoint: false }),
+  setIsPickingWaypoint: (isPickingWaypoint) => set({ isPickingWaypoint }),
 
   initSocket: () => {
     if (get().socket) return;
@@ -64,6 +72,7 @@ export const useFleetStore = create<FleetState>()((set, get) => ({
         fleetUpdates: state.ships.map((ship) => toShip(ship)),
         restrictedZones: state.zones,
         isRunning: state.running,
+        timeScale: state.timeScale,
       });
       useAlertStore.getState().setAlerts(state.alerts);
       useRoleStore.getState().setServerRoleState(state.roleState);

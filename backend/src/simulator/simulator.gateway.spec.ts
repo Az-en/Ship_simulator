@@ -55,6 +55,11 @@ describe('SimulatorGateway', () => {
           shipId: 'MV-2',
           portId: 'MCT-1',
         }),
+        gateway.handleDirectiveWaypoint(client, {
+          shipId: 'MV-2',
+          lat: 25.5,
+          lng: 53,
+        }),
       ];
       results.forEach((r) =>
         expect(r).toEqual({ error: 'Only Command can do this' }),
@@ -72,6 +77,13 @@ describe('SimulatorGateway', () => {
     expect(
       gateway.handleDirectiveStop(command, { shipId: 'MV-9' }),
     ).toMatchObject({ status: 'Stopped' });
+  });
+
+  it('rejects a waypoint without numeric coordinates', () => {
+    const data = { shipId: 'MV-3', lat: '25.5', lng: 53 };
+    expect(
+      gateway.handleDirectiveWaypoint(command, data as never),
+    ).toHaveProperty('error');
   });
 
   it('limits captains to alerts about their own ship', () => {

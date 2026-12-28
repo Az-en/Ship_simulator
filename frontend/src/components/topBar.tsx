@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Anchor, LogOut, Radio } from "lucide-react";
+import { AlertAlarm } from "@/components/alert-alarm";
 import { sendToServer, useFleetStore } from "@/stores/fleetStore";
 import { Role, useRoleStore } from "@/stores/role";
 
@@ -68,6 +69,8 @@ export default function TopBar() {
             ? "Command"
             : `Captain: ${captainShipName ?? ""} (${captainShipId})`}
         </span>
+
+        <AlertAlarm />
 
         <button
           type="button"

@@ -9,6 +9,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { SIM_TIME_SCALE } from '../config';
 import { AlertsService } from './alerts/alerts.service';
 import { RoleService } from './roles/role.service';
 import { RestrictidAreaType, SimulatorService } from './simulator.service';
@@ -54,6 +55,7 @@ export class SimulatorGateway
       alerts: this.alertsService.getActiveAlerts(),
       roleState: this.roleService.getRoleState(),
       running: this.simulatorService.isRunning(),
+      timeScale: SIM_TIME_SCALE,
     });
   }
 
@@ -222,6 +224,25 @@ export class SimulatorGateway
       return { error: 'shipId and portId are required' };
     }
     return this.simulatorService.handleDirectiveNewCourse(data.shipId, portId);
+  }
+
+  @SubscribeMessage('DirectiveWaypoint')
+  handleDirectiveWaypoint(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { shipId: string; lat: number; lng: number },
+  ) {
+    if (!this.isCommand(client)) return COMMAND_ONLY;
+    if (
+      !data?.shipId ||
+      !Number.isFinite(data.lat) ||
+      !Number.isFinite(data.lng)
+    ) {
+      return { error: 'shipId and numeric lat and lng are required' };
+    }
+    return this.simulatorService.handleDirectiveWaypoint(data.shipId, [
+      data.lat,
+      data.lng,
+    ]);
   }
 
   @SubscribeMessage('DirectiveResume')

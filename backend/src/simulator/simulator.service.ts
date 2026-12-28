@@ -10,6 +10,7 @@ import {
   createSafetyBuffer,
   isPointInRing,
   isPointInZone,
+  LatLngTuple,
   parseZoneCoordinates,
 } from '../utils/geoMath';
 import { RestrictedZone } from './alerts/alert.model';
@@ -267,16 +268,29 @@ export class SimulatorService implements OnModuleInit {
     }
   }
 
+  /** Path to the ship's port, by way of `waypoint` if given. Empty if none. */
+  private planRoute(ship: Ship, waypoint: LatLngTuple | null): LatLngTuple[] {
+    const start = ship.getCoordinates();
+    const port = this.portService.getPortCoordinates(ship.getDestination());
+    if (!waypoint) return this.routingService.calculatePath(start, port);
+
+    const toWaypoint = this.routingService.calculatePath(start, waypoint);
+    if (toWaypoint.length === 0) return [];
+    const toPort = this.routingService.calculatePath(waypoint, port);
+    return toPort.length === 0 ? [] : [...toWaypoint, ...toPort];
+  }
+
   /** Computes and adopts a route to the ship's current destination. */
   private assignRoute(ship: Ship) {
     const id = ship.getId();
     const destination = ship.getDestination();
-    ship.setRoute(
-      this.routingService.calculatePath(
-        ship.getCoordinates(),
-        this.portService.getPortCoordinates(destination),
-      ),
-    );
+    let path = this.planRoute(ship, ship.getWaypoint());
+    if (path.length === 0 && ship.getWaypoint()) {
+      // A new zone cut off the waypoint, so head straight for the port
+      ship.setWaypoint(null);
+      path = this.planRoute(ship, null);
+    }
+    ship.setRoute(path);
 
     if (ship.isStranded()) {
       this.alertsService.dispatchStranded(id, ship.getName(), destination);
@@ -309,6 +323,7 @@ export class SimulatorService implements OnModuleInit {
         return { error: `Port ${portId} not found` };
       }
       ship.setDestination(portId);
+      ship.setWaypoint(null);
       ship.resume();
       ship.beginReroute();
       this.assignRoute(ship);
@@ -318,6 +333,26 @@ export class SimulatorService implements OnModuleInit {
         destination: portId,
         pathLength: ship.getPath()?.length ?? 0,
       };
+    });
+  }
+
+  /**
+   * Sail by way of a point at sea, then continue to the current port. This
+   * also releases a hold. An unreachable point leaves the ship unchanged.
+   */
+  handleDirectiveWaypoint(shipId: string, waypoint: LatLngTuple) {
+    return this.withShip(shipId, (ship) => {
+      if (!this.routingService.isNavigable(waypoint)) {
+        return { error: 'The waypoint must be in navigable water' };
+      }
+      if (this.planRoute(ship, waypoint).length === 0) {
+        return { error: 'There is no safe route through that waypoint' };
+      }
+      ship.setWaypoint(waypoint);
+      ship.resume();
+      ship.beginReroute();
+      this.assignRoute(ship);
+      return { status: 'Diverted', shipId, waypoint };
     });
   }
 

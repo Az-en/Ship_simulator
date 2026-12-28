@@ -5,14 +5,14 @@ import {
   MapPin,
   Milestone,
   Hand,
-  Repeat2,
+  Waypoints,
   ChevronDown,
   Lock,
   Play,
 } from "lucide-react";
 import { PORTS as FALLBACK_PORTS } from "@/lib/fleet-data";
 import { ShipConfig, Status } from "@/types/ship";
-import { sendToServer } from "@/stores/fleetStore";
+import { sendToServer, useFleetStore } from "@/stores/fleetStore";
 import { useCoordinatesStore } from "@/stores/coordinatesStore";
 import { toast } from "sonner";
 
@@ -44,6 +44,9 @@ export function CommandControlsPanel({
 
   const [selectedPort, setSelectedPort] = useState(ship?.destination ?? "");
 
+  const isPicking = useFleetStore((state) => state.isPickingWaypoint);
+  const setIsPicking = useFleetStore((state) => state.setIsPickingWaypoint);
+
   const shipName = ship?.name || effectiveShipId;
 
   const sendDirective = async (
@@ -74,7 +77,8 @@ export function CommandControlsPanel({
   const handleSetCourse = () => {
     const portName =
       portsList.find((p) => p.id === selectedPort)?.name || selectedPort;
-    if (selectedPort === ship?.destination) {
+    // Setting the same port again cancels a waypoint
+    if (selectedPort === ship?.destination && !ship.waypoint) {
       toast.info(`${shipName} is already assigned to ${portName}`);
       return;
     }
@@ -160,11 +164,16 @@ export function CommandControlsPanel({
         <button
           type="button"
           disabled={disabled}
-          onClick={handleSetCourse}
-          className="flex items-center justify-center gap-1.5 rounded-md border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+          aria-pressed={isPicking}
+          onClick={() => setIsPicking(!isPicking)}
+          className={`flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+            isPicking
+              ? "border-cyan-600 bg-cyan-950/60 text-cyan-300"
+              : "border-slate-800 bg-slate-950/40 text-slate-200 hover:bg-slate-900"
+          }`}
         >
-          <Repeat2 className="size-3.5" aria-hidden="true" />
-          Reroute
+          <Waypoints className="size-3.5" aria-hidden="true" />
+          {isPicking ? "Cancel" : "Set Waypoint"}
         </button>
 
         {/* Hold Position Button */}
@@ -189,6 +198,12 @@ export function CommandControlsPanel({
           Resume Course
         </button>
       </div>
+
+      {isPicking && (
+        <p className="text-xs text-cyan-300" role="status">
+          Click the map to send {shipName} through that point. Esc cancels.
+        </p>
+      )}
     </div>
   );
 }

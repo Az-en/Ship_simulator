@@ -198,6 +198,9 @@ cd Ship_simulator
 - **Fuel:** ships burn a fixed 5 tons per nautical mile. With the official fleet, only MV-7 lacks the fuel to reach its port.
 - **Navigable water:** one point of the supplied polygon is moved from `[26.5, 56.4]` to `[26.8, 56.75]`. In the original, the two shores cross at the Strait of Hormuz and leave 11 of the 15 ships with no route. The original is kept in `backend/data/originalData.json`.
 - **Roles:** a role belongs to one browser connection. Refreshing the page releases it.
+- **Waypoints:** a ship diverted to a waypoint sails through it, then continues to its port. If a new zone makes the waypoint unreachable, the ship heads straight for its port.
+- **Alarm:** critical alerts (zone breaches, stranded ships and empty tanks) sound every 5 seconds until acknowledged or resolved. Warnings sound once.
+- **Movement:** markers glide to each reported position, so they trail the server by up to a second. After a delay they catch up at no more than 1.2 times the ship's speed; after more than 10 seconds without updates they are repositioned.
 - **Weather** is not simulated.
 
 ---
@@ -238,9 +241,10 @@ Once logged in, the primary operational console mounts:
   - Simulator control (`Start Simulator` / `Pause Simulator`, Command only).
   - Socket Link Health Indicator (`Link Secure` with real-time heartbeat animation).
   - UTC / Zulu Clock display.
+  - Mute button for alert sounds, which affects only that browser.
   - **Log Out** button: cleanly releases the socket role lock on the backend and returns to the home screen.
 - **Interactive Ocean Map Canvas**:
-  - Live vessel positions updating at 1 Hz.
+  - Vessel markers that glide between the server's 1 Hz updates.
   - Polyline routes illustrating active navigational waypoints to destination ports.
   - Draw toolbar (top-right of map, Command only): draw a restricted zone, or edit and delete existing ones.
 - **Sidebar Telemetry & Control Panel**:
@@ -249,7 +253,8 @@ Once logged in, the primary operational console mounts:
   - **Command Controls** (Command role only):
     - **Hold Position**: Dispatches `DirectiveStop`, commanding the vessel to halt.
     - **Resume**: Dispatches `DirectiveResume`, clearing hold state and resuming transit.
-    - **Set Course**: Select an alternative destination port from the dropdown and click **Set Course** to command a dynamic recalculation via `DirectiveNewCourse`.
+    - **Set Course**: Select an alternative destination port from the dropdown and click **Set Course** to command a dynamic recalculation via `DirectiveNewCourse`. This cancels any waypoint.
+    - **Set Waypoint**: Click the button, then a point on the map, to send the vessel through it via `DirectiveWaypoint`. Esc cancels.
 - **Real-Time Alerts Tray (Bottom Panel)**:
   - Displays `GEOFENCE_BREACH`, `PROXIMITY_WARNING`, `STRANDED` and `FUEL` alerts. Captains see those about their own ship.
   - Action buttons to **Acknowledge** or **Resolve** specific alerts.
@@ -292,6 +297,7 @@ socket.emit("releaseRole", {});
 socket.emit("DirectiveStop", { shipId: "MV-1" });
 socket.emit("DirectiveResume", { shipId: "MV-1" });
 socket.emit("DirectiveNewCourse", { shipId: "MV-1", portId: "SOH-1" });
+socket.emit("DirectiveWaypoint", { shipId: "MV-1", lat: 26.0, lng: 53.5 });
 
 // Restricted Zones & Alerts
 socket.emit("NewRestrictidArea", {
@@ -310,7 +316,7 @@ socket.emit("resolveAlert", { alertId: "alert-123" });
 
 | Event | Payload | Frequency / Trigger |
 | :--- | :--- | :--- |
-| `initialState` | `{ ships, zones, alerts, roleState, running }` | Sent to each client when it connects |
+| `initialState` | `{ ships, zones, alerts, roleState, running, timeScale }` | Sent to each client when it connects |
 | `fleetUpdate` | `ShipConfig[]` | Every second while the simulator runs, and after directives and reroutes. `path` is included only when it changed |
 | `zones` | `RestrictedZone[]` | Broadcast whenever a zone is added, edited or deleted |
 | `simulatorState` | `{ running }` | Broadcast when the simulator starts or stops |

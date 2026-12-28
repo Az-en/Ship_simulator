@@ -129,6 +129,11 @@
   }
 }
 
+.picking-waypoint,
+.picking-waypoint .leaflet-interactive {
+  cursor: crosshair !important;
+}
+
 .animated-ship-path {
   stroke-dasharray: 10 15; /* 10px dash, 15px gap */
   animation: flowLine 20s linear infinite;

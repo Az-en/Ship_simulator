@@ -36,6 +36,7 @@ export class Ship {
   readonly #cruiseSpeed: number;
   readonly #fuelCapacity: number;
   #destination: string;
+  #waypoint: LatLngTuple | null = null; // visited before the destination
   #position: Postition;
   #heading: number;
   #fuel: number;
@@ -69,6 +70,7 @@ export class Ship {
       shipId: this.#shipId,
       name: this.#name,
       destination: this.#destination,
+      waypoint: this.#waypoint,
       position: { ...this.#position },
       speed: this.isUnderway() ? this.#cruiseSpeed : 0,
       heading: this.#heading,
@@ -114,6 +116,12 @@ export class Ship {
   }
   setDestination(destination: string) {
     this.#destination = destination;
+  }
+  getWaypoint() {
+    return this.#waypoint;
+  }
+  setWaypoint(waypoint: LatLngTuple | null) {
+    this.#waypoint = waypoint;
   }
 
   getStatus(): Status {
@@ -195,6 +203,12 @@ export class Ship {
         this.#position.lat = target[0];
         this.#position.long = target[1];
         this.#path.shift();
+        if (
+          target[0] === this.#waypoint?.[0] &&
+          target[1] === this.#waypoint[1]
+        ) {
+          this.#waypoint = null;
+        }
       }
     }
 

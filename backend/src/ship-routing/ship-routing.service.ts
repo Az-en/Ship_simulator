@@ -59,6 +59,10 @@ export class ShipRoutingService implements OnModuleInit {
         : buildNavigableGrid(this.scenario, zones);
   }
 
+  isNavigable(point: LatLngTuple): boolean {
+    return isPointInRing(point, this.scenario.navigableWater);
+  }
+
   /**
    * Returns waypoints ending exactly at `end`, or an empty list if `end`
    * cannot be reached without entering a zone. A start inside a zone is

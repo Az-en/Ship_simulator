@@ -74,7 +74,10 @@ export function ShipDetailsPanel({ ship }: { ship: ShipConfig | null }) {
         <Field label="Cargo" value={ship.cargo} />
         <Field label="Speed" value={`${ship.speed} kn`} mono />
         <Field label="Heading" value={`${ship.heading}°`} mono />
-        <Field label="Destination" value={destLabel} />
+        <Field
+          label="Destination"
+          value={ship.waypoint ? `${destLabel} via waypoint` : destLabel}
+        />
         <Field label="Fuel Remaining" value={`${ship.fuel.toLocaleString("en")} t`} mono />
         <Field
           label="Fuel to Destination"

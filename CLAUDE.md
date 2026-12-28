@@ -40,6 +40,8 @@ There are no frontend tests. `frontend/AGENTS.md` applies: this Next.js version 
 
 **Frontend data flow**: `AppInitializer` (`src/app/init.tsx`, mounted in the root layout) opens the single socket and loads static map data over REST. `fleetStore` owns the socket and all server event listeners and forwards alerts and roles to `alertStore` and `role.ts`. Components send commands with `sendToServer()` from `fleetStore`, which shows refusals as toasts. State changes only when the server broadcasts them; don't add optimistic updates. `src/hooks/useSocket.tsx` is unused and opens its own connection.
 
+**Marker movement**: `ship-marker.tsx` moves its Leaflet marker itself on animation frames (maths in `src/lib/ship-motion.ts`), and React only sets the initial position. Don't pass live positions to the `Marker`'s `position` prop.
+
 ## Gotchas
 
 - **Longitude naming is inconsistent**: ship positions use `{lat, long}`, Leaflet and grid nodes use `{lat, lng}`, paths and ports use `[lat, lng]` tuples, and Turf needs `[lng, lat]`. The `geoMath.ts` helpers accept either `lng` or `long`; routing uses `[lat, lng]` tuples. Zone coordinates may arrive flat or nested in a ring (Leaflet's format).

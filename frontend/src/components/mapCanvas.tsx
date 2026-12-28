@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect } from "react";
-import * as L from "leaflet";
 import {
   MapContainer,
   TileLayer,
@@ -9,12 +8,13 @@ import {
   Polygon,
   CircleMarker,
   Tooltip,
-  Marker,
   Polyline,
 } from "react-leaflet";
 import { useCoordinatesStore } from "@/stores/coordinatesStore";
 import { useFleetStore } from "@/stores/fleetStore";
 import { useRoleStore } from "@/stores/role";
+import { ShipMarker } from "@/components/ship-marker";
+import { WaypointPicker } from "@/components/waypoint-picker";
 import ZoneLayer from "@/components/zone-layer";
 
 import "leaflet/dist/leaflet.css";
@@ -32,24 +32,6 @@ function MapFix() {
 
   return null;
 }
-
-const createShipIcon = (isSelected: boolean, isFaded: boolean = false) =>
-  L.divIcon({
-    className: "clear-background",
-    html: `
-      <div style="
-        width: 16px; 
-        height: 16px; 
-        background-color: ${isSelected ? "#eab308" : "#f8fafc"}; /* Yellow if selected, white if not */
-        border: 3px solid ${isSelected ? "#ca8a04" : "#64748b"}; 
-        border-radius: 50%;
-        box-shadow: 0 0 4px rgba(0,0,0,0.5);
-        opacity: ${isFaded ? "0.3" : "1"};
-      "></div>
-    `,
-    iconSize: [16, 16],
-    iconAnchor: [8, 8],
-  });
 
 export default function MapCanvas() {
   // Navigation Environment State
@@ -153,22 +135,12 @@ export default function MapCanvas() {
           return (
             <React.Fragment key={ship.shipId}>
               {/* 1. The Ship Marker */}
-              <Marker
-                position={ship.position}
-                icon={createShipIcon(isSelected, isFaded)}
-                eventHandlers={{
-                  click: () => {
-                    if (!isFaded) {
-                      setSelectedShipId(ship.shipId);
-                    }
-                  },
-                }}
-              >
-                <Tooltip direction="top" offset={[0, -10]}>
-                  <div className="font-bold">{ship.name}</div>
-                  <div className="text-xs text-slate-500">{ship.speed} kn</div>
-                </Tooltip>
-              </Marker>
+              <ShipMarker
+                ship={ship}
+                isSelected={isSelected}
+                isFaded={isFaded}
+                onSelect={setSelectedShipId}
+              />
 
               {/* 2. The Animated Path (Only shown if this ship is selected AND has a path) */}
               {isSelected && ship.path && ship.path.length > 0 && (
@@ -181,11 +153,30 @@ export default function MapCanvas() {
                   }}
                 />
               )}
+
+              {/* 3. The waypoint it has been diverted to */}
+              {isSelected && ship.waypoint && (
+                <CircleMarker
+                  center={ship.waypoint}
+                  radius={7}
+                  pathOptions={{
+                    color: "#0e7490",
+                    fillColor: "#06b6d4",
+                    fillOpacity: 0.9,
+                    weight: 3,
+                  }}
+                >
+                  <Tooltip direction="top" offset={[0, -10]}>
+                    {ship.name} waypoint
+                  </Tooltip>
+                </CircleMarker>
+              )}
             </React.Fragment>
           );
         })}
 
         <ZoneLayer />
+        {role === "COMMAND" && <WaypointPicker />}
       </MapContainer>
     </div>
   );
