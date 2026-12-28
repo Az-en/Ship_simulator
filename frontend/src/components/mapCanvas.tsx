@@ -11,21 +11,14 @@ import {
   Tooltip,
   Marker,
   Polyline,
-  FeatureGroup,
 } from "react-leaflet";
-import { EditControl } from "react-leaflet-draw";
 import { useCoordinatesStore } from "@/stores/coordinatesStore";
 import { useFleetStore } from "@/stores/fleetStore";
 import { useRoleStore } from "@/stores/role";
-import { DrawnPolygon } from "@/types/coordinates";
+import ZoneLayer from "@/components/zone-layer";
 
 import "leaflet/dist/leaflet.css";
 import "leaflet-draw/dist/leaflet.draw.css";
-
-interface DrawPolygonEvent {
-  layerType: string;
-  layer: L.Layer;
-}
 
 function MapFix() {
   const map = useMap();
@@ -72,9 +65,6 @@ export default function MapCanvas() {
   const ships = useFleetStore((state) => state.fleetUpdates);
   const selectedShipId = useFleetStore((state) => state.selectedShipId);
   const setSelectedShipId = useFleetStore((state) => state.setSelectedShipId);
-  const socket = useFleetStore((state) => state.socket);
-  const addRestrictedArea = useFleetStore((state) => state.addRestrictedArea);
-  const restrictedAreas = useFleetStore((state) => state.restrictedAreas);
 
   // Synchronize selection for captain's vessel
   useEffect(() => {
@@ -86,36 +76,6 @@ export default function MapCanvas() {
       setSelectedShipId(captainShipId);
     }
   }, [role, captainShipId, selectedShipId, setSelectedShipId]);
-  const handleCreated = (e: DrawPolygonEvent) => {
-    const { layerType, layer } = e;
-
-    if (layerType === "polygon") {
-      const polygonLayer = layer as L.Polygon;
-      const rawCoordinates = polygonLayer.getLatLngs();
-      socket?.emit("NewRestrictidArea", { coordinates: rawCoordinates });
-      let normalizedPolygon: DrawnPolygon;
-      if (
-        Array.isArray(rawCoordinates[0]) &&
-        Array.isArray((rawCoordinates as L.LatLng[][][])[0][0])
-      ) {
-        const multiPoly = rawCoordinates as L.LatLng[][][];
-        normalizedPolygon = multiPoly[0].map((ring) =>
-          ring.map((pt: L.LatLng) => ({ lat: pt.lat, lng: pt.lng })),
-        );
-      } else if (Array.isArray(rawCoordinates[0])) {
-        const poly = rawCoordinates as L.LatLng[][];
-        normalizedPolygon = poly.map((ring) =>
-          ring.map((pt: L.LatLng) => ({ lat: pt.lat, lng: pt.lng })),
-        );
-      } else {
-        const flatPoly = rawCoordinates as L.LatLng[];
-        normalizedPolygon = [
-          flatPoly.map((pt: L.LatLng) => ({ lat: pt.lat, lng: pt.lng })),
-        ];
-      }
-      addRestrictedArea(normalizedPolygon);
-    }
-  };
 
   return (
     <div className="h-full w-full">
@@ -126,25 +86,12 @@ export default function MapCanvas() {
         className="h-full w-full z-0"
       >
         <TileLayer
-          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-          attribution="&copy; OpenStreetMap &copy; CARTO"
-          subdomains="abcd"
+          url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          maxZoom={19}
         />
         <MapFix />
 
-        {restrictedAreas &&
-          restrictedAreas.map((coords, index) => (
-            <Polygon
-              key={`restricted-${index}`}
-              positions={coords as L.LatLngExpression[][]} // <-- Replaced "any" with native Leaflet type
-              pathOptions={{
-                color: "#97009c",
-                fillColor: "#97009c",
-                fillOpacity: 0.2,
-                weight: 3,
-              }}
-            />
-          ))}
 
         {/* --- Map Environment Data (Water & Ports) --- */}
         {nWater && nWater.length > 0 && (
@@ -238,33 +185,7 @@ export default function MapCanvas() {
           );
         })}
 
-        {role === "COMMAND" && (
-          <FeatureGroup>
-            <EditControl
-              position="topright"
-              onCreated={handleCreated}
-              draw={{
-                // Disable shapes you don't want the user to draw
-                rectangle: false,
-                circle: false,
-                circlemarker: false,
-                marker: false,
-                polyline: false,
-                // Keep polygon enabled
-                polygon: {
-                  allowIntersection: false, // Prevent self-intersecting polygons
-                  drawError: {
-                    color: "#e1e100", // Color when the shape is invalid
-                    message: "<strong>Error:</strong> shape edges cannot cross!",
-                  },
-                  shapeOptions: {
-                    color: "#97009c", // Custom color for the drawn polygon
-                  },
-                },
-              }}
-            ></EditControl>
-          </FeatureGroup>
-        )}
+        <ZoneLayer />
       </MapContainer>
     </div>
   );

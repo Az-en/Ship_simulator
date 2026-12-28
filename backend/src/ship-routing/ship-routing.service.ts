@@ -1,220 +1,224 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import * as fs from 'fs/promises';
-import * as path from 'path';
-import { Ship } from '../simulator/ship/ship.model';
-import { Postition } from '../simulator/ship/ship.model';
-import { isPointInWater, createNavigableGrid } from '../utils/convertPolygonToGrid';
-// Define the shape of the graph we generated earlier
-export interface GridNode {
-  lat: number;
-  lng: number;
-  neighbors: string[];
+import { readFile } from 'fs/promises';
+import { join } from 'path';
+import {
+  buildNavigableGrid,
+  NavGrid,
+  ScenarioData,
+} from '../utils/convertPolygonToGrid';
+import {
+  isPointInRing,
+  LatLngTuple,
+  legNm,
+  segmentCrossesRing,
+  segmentTouchesArea,
+} from '../utils/geoMath';
+
+/** How far (in degrees) a ship or port may be from the grid nodes it joins. */
+const LINK_RADIUS = 0.2;
+
+/** Makes a ship inside a zone favour a short way out over a short voyage. */
+const ESCAPE_COST = 5;
+
+interface SearchState {
+  cost: Map<string, number>;
+  cameFrom: Map<string, string>;
 }
 
-interface RestrictidAreaType {
-  coordinates: Postition[];
-}
 @Injectable()
 export class ShipRoutingService implements OnModuleInit {
   private readonly logger = new Logger(ShipRoutingService.name);
 
-  private navGraph: Record<string, GridNode> = {};
+  private scenario: ScenarioData;
+  private baseGrid: NavGrid = {}; // ignores zones; used to leave a zone
+  private navGrid: NavGrid = {};
+  private zones: LatLngTuple[][] = [];
 
   async onModuleInit() {
-    await this.resetToCleanNavGraph();
-  }
-
-  // Recalculates fresh nav-graph from fleet.json on startup so prior runtime restricted areas do not persist
-  public async resetToCleanNavGraph() {
-    try {
-      this.logger.log(
-        'Recalculating fresh nav-graph from fleet.json on startup...',
-      );
-      const grid = await createNavigableGrid([]);
-      this.navGraph = grid;
-      const nodeCount = Object.keys(this.navGraph).length;
-      this.logger.log(
-        `A* Routing Engine loaded with ${nodeCount} navigable nodes.`,
-      );
-    } catch (error) {
-      this.logger.error(
-        'Failed to recalculate fresh nav-graph on startup, falling back to disk cache',
-        error,
-      );
-      await this.loadNavGraph();
-    }
-  }
-
-  // Load the graph from the JSON file you just generated
-  public async loadNavGraph() {
-    try {
-      const graphPath = path.resolve(process.cwd(), 'data/nav-graph.json');
-      const rawData = await fs.readFile(graphPath, 'utf-8');
-      this.navGraph = JSON.parse(rawData) as Record<string, GridNode>;
-
-      const nodeCount = Object.keys(this.navGraph).length;
-      this.logger.log(
-        `A* Routing Engine loaded with ${nodeCount} navigable nodes.`,
-      );
-    } catch (error) {
-      this.logger.error(
-        'Failed to load nav-graph.json. Did you run the generator script?',
-        error,
-      );
-    }
-  }
-
-  // Helper: Find the closest grid node to any arbitrary [lat, lng]
-  private getClosestNode(lat: number, lng: number): string | null {
-    let closestKey: string | null = null;
-    let shortestDistance = Infinity;
-
-    for (const key in this.navGraph) {
-      const node = this.navGraph[key];
-      // Using simple Euclidean distance formula for speed (a^2 + b^2 = c^2)
-      const distance =
-        Math.pow(node.lat - lat, 2) + Math.pow(node.lng - lng, 2);
-
-      if (distance < shortestDistance) {
-        shortestDistance = distance;
-        closestKey = key;
-      }
-    }
-    return closestKey;
-  }
-
-  // 3. Helper: The A* Heuristic (Estimates distance from current node to end node)
-  private heuristic(nodeKey: string, targetKey: string): number {
-    const node = this.navGraph[nodeKey];
-    const target = this.navGraph[targetKey];
-    return Math.sqrt(
-      Math.pow(node.lat - target.lat, 2) + Math.pow(node.lng - target.lng, 2),
+    const filePath = join(__dirname, '..', '..', 'data', 'fleet.json');
+    this.scenario = JSON.parse(
+      await readFile(filePath, 'utf-8'),
+    ) as ScenarioData;
+    this.baseGrid = buildNavigableGrid(this.scenario);
+    this.navGrid = this.baseGrid;
+    this.logger.log(
+      `A* Routing Engine loaded with ${this.getNodeCount()} navigable nodes.`,
     );
   }
 
-  // The Core A* Pathfinding Algorithm
-  public calculatePath(
-    startCoords: [number, number],
-    endCoords: [number, number],
-  ): [number, number][] {
-    // Step A: Snap exact coordinates to our grid network
-    const startKey = this.getClosestNode(startCoords[0], startCoords[1]);
-    const targetKey = this.getClosestNode(endCoords[0], endCoords[1]);
+  getNodeCount(): number {
+    return Object.keys(this.navGrid).length;
+  }
 
-    if (!startKey || !targetKey) {
+  /** Replaces the restricted zones (buffered [lat, lng] rings) to avoid. */
+  setZones(zones: LatLngTuple[][]) {
+    this.zones = zones;
+    this.navGrid =
+      zones.length === 0
+        ? this.baseGrid
+        : buildNavigableGrid(this.scenario, zones);
+  }
+
+  /**
+   * Returns waypoints ending exactly at `end`, or an empty list if `end`
+   * cannot be reached without entering a zone. A start inside a zone is
+   * allowed: the path leaves that zone and never goes back in.
+   */
+  calculatePath(start: LatLngTuple, end: LatLngTuple): LatLngTuple[] {
+    if (this.zones.some((zone) => isPointInRing(end, zone))) return [];
+
+    // Close enough to sail straight in
+    if (legNm(start, end) <= 6 && this.isClear(start, end, this.zones)) {
+      return [end];
+    }
+
+    const goals = this.linkedNodes(end, this.navGrid, this.zones);
+    if (goals.size === 0) return [];
+
+    const state = this.seedSearch(start);
+    const open = new Set(state.cost.keys());
+    const closed = new Set<string>();
+    let bestGoal: string | null = null;
+    let bestTotal = Infinity;
+
+    while (open.size > 0) {
+      const current = this.cheapest(
+        open,
+        (key) => state.cost.get(key)! + legNm(this.point(key), end),
+      );
+      open.delete(current);
+      closed.add(current);
+
+      const cost = state.cost.get(current)!;
+      if (cost + legNm(this.point(current), end) >= bestTotal) break;
+
+      const lastLeg = goals.get(current);
+      if (lastLeg !== undefined && cost + lastLeg < bestTotal) {
+        bestTotal = cost + lastLeg;
+        bestGoal = current;
+      }
+
+      for (const neighbor of this.navGrid[current].neighbors) {
+        if (closed.has(neighbor)) continue;
+        if (this.relax(state, current, neighbor)) open.add(neighbor);
+      }
+    }
+
+    if (bestGoal === null) {
       this.logger.warn(
-        'Could not snap start or end coordinates to the navigable graph.',
+        `No valid path from [${start.join()}] to [${end.join()}]`,
       );
       return [];
     }
 
-    // Step B: Set up A* Tracking Variables
-    const openSet = new Set<string>([startKey]);
-    const cameFrom = new Map<string, string>(); // Keeps track of the path
-
-    // Cost from start to a node
-    const gScore = new Map<string, number>();
-    gScore.set(startKey, 0);
-
-    // Cost from start to end, passing through a node (gScore + heuristic)
-    const fScore = new Map<string, number>();
-    fScore.set(startKey, this.heuristic(startKey, targetKey));
-
-    // Step C: The A* Loop
-    while (openSet.size > 0) {
-      // Find the node in openSet with the lowest fScore
-      const currentKey = Array.from(openSet).reduce((lowest, key) => {
-        const score = fScore.get(key) ?? Infinity;
-        const lowestScore = fScore.get(lowest) ?? Infinity;
-        return score < lowestScore ? key : lowest;
-      });
-
-      // WIN CONDITION: We reached the target!
-      if (currentKey === targetKey) {
-        return this.reconstructPath(cameFrom, currentKey);
-      }
-
-      openSet.delete(currentKey);
-      const currentNode = this.navGraph[currentKey];
-
-      // Check all valid neighbors from our pre-computed graph
-      for (const neighborKey of currentNode.neighbors) {
-        const neighbor = this.navGraph[neighborKey];
-
-        // Distance between current node and neighbor
-        const stepDistance = Math.sqrt(
-          Math.pow(currentNode.lat - neighbor.lat, 2) +
-            Math.pow(currentNode.lng - neighbor.lng, 2),
-        );
-        const tentativeGScore =
-          (gScore.get(currentKey) ?? Infinity) + stepDistance;
-
-        // If this is the shortest path to this neighbor so far, record it
-        if (tentativeGScore < (gScore.get(neighborKey) ?? Infinity)) {
-          cameFrom.set(neighborKey, currentKey);
-          gScore.set(neighborKey, tentativeGScore);
-          fScore.set(
-            neighborKey,
-            tentativeGScore + this.heuristic(neighborKey, targetKey),
-          );
-
-          if (!openSet.has(neighborKey)) {
-            openSet.add(neighborKey);
-          }
-        }
-      }
-    }
-
-    this.logger.warn(
-      `No valid path found from [${startCoords[0]}, ${startCoords[1]}] to [${endCoords[0]}, ${endCoords[1]}]`,
-    );
-    return [];
-  }
-
-  private reconstructPath(
-    cameFrom: Map<string, string>,
-    currentKey: string,
-  ): [number, number][] {
-    const path: [number, number][] = [
-      [this.navGraph[currentKey].lat, this.navGraph[currentKey].lng],
-    ];
-
-    while (cameFrom.has(currentKey)) {
-      currentKey = cameFrom.get(currentKey)!;
-      const node = this.navGraph[currentKey];
-      // Unshift adds it to the beginning of the array so it reads from Start -> Finish
-      path.unshift([node.lat, node.lng]);
+    const path: LatLngTuple[] = [end];
+    let key: string | undefined = bestGoal;
+    while (key !== undefined) {
+      path.unshift(this.point(key));
+      key = state.cameFrom.get(key);
     }
     return path;
   }
 
-  // Check if a ship paths goes through a restrictid area
-  public checkIfPathIsValid(ship: Ship, polygon: RestrictidAreaType): boolean {
-    if (!ship || !polygon || !polygon.coordinates) {
-      return true;
+  /** True if sailing from `position` along `path` stays out of `zone`. */
+  isPathClear(
+    position: LatLngTuple,
+    path: LatLngTuple[],
+    zone: LatLngTuple[],
+  ): boolean {
+    const points = [position, ...path];
+    return points
+      .slice(1)
+      .every((point, i) => !segmentTouchesArea(points[i], point, zone));
+  }
+
+  /** Where the main search starts, including any steps needed to exit a zone. */
+  private seedSearch(start: LatLngTuple): SearchState {
+    const occupied = this.zones.filter((zone) => isPointInRing(start, zone));
+    const others = this.zones.filter((zone) => !occupied.includes(zone));
+    if (occupied.length === 0) {
+      return {
+        cost: this.linkedNodes(start, this.navGrid, this.zones),
+        cameFrom: new Map(),
+      };
     }
 
-    const shipPath = ship.getPath()?.path as [number, number][];
-    if (!shipPath || shipPath.length === 0) {
-      return true;
-    }
-
-    // FIX 1: Extract the inner array (the outer ring of the polygon)
-    // We use a safety check just in case it ever comes through as a flat array
-    const rawCoords = Array.isArray(polygon.coordinates[0])
-      ? polygon.coordinates[0]
-      : polygon.coordinates;
-
-    // FIX 2: Map using .lng instead of .long!
-    // Note: you may need to cast (coor: any) if your interface says 'long'
-    const parsedPolygon = rawCoords.map((coor: any) => [coor.lat, coor.lng]);
-
-    for (const [lat, lng] of shipPath) {
-      const doesPassThroughArea = isPointInWater([lat, lng], parsedPolygon);
-      if (doesPassThroughArea) {
-        return false;
+    // Spread outwards through the occupied zones only, stopping at each exit
+    const state: SearchState = {
+      cost: this.linkedNodes(start, this.baseGrid, others),
+      cameFrom: new Map(),
+    };
+    const open = new Set(state.cost.keys());
+    const closed = new Set<string>();
+    const exits = new Map<string, number>();
+    while (open.size > 0) {
+      const current = this.cheapest(open, (key) => state.cost.get(key)!);
+      open.delete(current);
+      closed.add(current);
+      if (this.navGrid[current]) {
+        exits.set(current, state.cost.get(current)! * ESCAPE_COST);
+        continue;
+      }
+      for (const neighbor of this.baseGrid[current].neighbors) {
+        if (closed.has(neighbor)) continue;
+        const from = this.point(current);
+        const to = this.point(neighbor);
+        if (others.some((zone) => segmentTouchesArea(from, to, zone))) continue;
+        if (this.relax(state, current, neighbor)) open.add(neighbor);
       }
     }
+    return { cost: exits, cameFrom: state.cameFrom };
+  }
+
+  private relax({ cost, cameFrom }: SearchState, from: string, to: string) {
+    const total = cost.get(from)! + legNm(this.point(from), this.point(to));
+    if (total >= (cost.get(to) ?? Infinity)) return false;
+    cost.set(to, total);
+    cameFrom.set(to, from);
     return true;
+  }
+
+  /** Nearby nodes with an unobstructed line to `point`, with their distance. */
+  private linkedNodes(
+    point: LatLngTuple,
+    grid: NavGrid,
+    zones: LatLngTuple[][],
+  ): Map<string, number> {
+    const links = new Map<string, number>();
+    for (const [key, node] of Object.entries(grid)) {
+      if (
+        Math.abs(node.lat - point[0]) <= LINK_RADIUS &&
+        Math.abs(node.lng - point[1]) <= LINK_RADIUS &&
+        this.isClear(point, [node.lat, node.lng], zones)
+      ) {
+        links.set(key, legNm(point, [node.lat, node.lng]));
+      }
+    }
+    return links;
+  }
+
+  private isClear(a: LatLngTuple, b: LatLngTuple, zones: LatLngTuple[][]) {
+    return (
+      !segmentCrossesRing(a, b, this.scenario.navigableWater) &&
+      !zones.some((zone) => segmentTouchesArea(a, b, zone))
+    );
+  }
+
+  private point(key: string): LatLngTuple {
+    const node = this.baseGrid[key];
+    return [node.lat, node.lng];
+  }
+
+  private cheapest(keys: Set<string>, score: (key: string) => number): string {
+    let best = '';
+    let bestScore = Infinity;
+    for (const key of keys) {
+      const value = score(key);
+      if (value < bestScore || best === '') {
+        best = key;
+        bestScore = value;
+      }
+    }
+    return best;
   }
 }

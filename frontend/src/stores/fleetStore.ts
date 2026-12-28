@@ -1,157 +1,127 @@
-﻿import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { create } from "zustand";
 import { io, Socket } from "socket.io-client";
-import { BackendShipPayload, ShipConfig, Status } from "@/types/ship";
 import { toast } from "sonner";
-import { DrawnPolygon } from "@/types/coordinates";
-import { useAlertStore } from "./alertStore";
+import { BACKEND_URL } from "@/lib/config";
 import { Alert } from "@/types/alert";
+import { RestrictedZone } from "@/types/coordinates";
+import { BackendShipPayload, ShipConfig, Status } from "@/types/ship";
+import { useAlertStore } from "./alertStore";
+import { ServerRoleState, useRoleStore } from "./role";
+
+/** Sent once per connection, so a new client matches everyone else. */
+interface InitialState {
+  ships: BackendShipPayload[];
+  zones: RestrictedZone[];
+  alerts: Alert[];
+  roleState: ServerRoleState;
+  running: boolean;
+}
 
 interface FleetState {
   socket: Socket | null;
   fleetUpdates: ShipConfig[];
+  restrictedZones: RestrictedZone[];
   isConnected: boolean;
-  isStarted: boolean;
-  isConnectionFailed: boolean;
+  isRunning: boolean;
   selectedShipId: string | null;
-  restrictedAreas: DrawnPolygon[];
   initSocket: () => void;
-  startSimulator: () => void;
-  stopSimulator: () => void;
   setSelectedShipId: (id: string | null) => void;
-  addRestrictedArea: (coordinates: DrawnPolygon) => void;
 }
 
-export const useFleetStore = create<FleetState>()(
-  persist(
-    (set, get) => ({
-      isConnected: false,
-      isStarted: false,
-      fleetUpdates: [],
-      socket: null,
-      isConnectionFailed: false,
-      selectedShipId: null,
-      restrictedAreas: [],
+function toShip(incoming: BackendShipPayload, previous?: ShipConfig): ShipConfig {
+  return {
+    ...incoming,
+    position: [incoming.position.lat, incoming.position.long],
+    // The server only repeats a path when it changes
+    path: incoming.path === undefined ? previous?.path : incoming.path,
+    status: incoming.status.toUpperCase() as Status,
+  };
+}
 
-      setSelectedShipId: (id) => set({ selectedShipId: id }),
+export const useFleetStore = create<FleetState>()((set, get) => ({
+  socket: null,
+  fleetUpdates: [],
+  restrictedZones: [],
+  isConnected: false,
+  isRunning: false,
+  selectedShipId: null,
 
-      addRestrictedArea: (coordinates) =>
-        set((state) => ({
-          restrictedAreas: [...state.restrictedAreas, coordinates],
-        })),
+  setSelectedShipId: (id) => set({ selectedShipId: id }),
 
-      initSocket: () => {
-        if (get().socket) return;
+  initSocket: () => {
+    if (get().socket) return;
 
-        const socket = io("http://localhost:4000", {
-          reconnectionAttempts: 5,
-          reconnectionDelay: 2000,
-          reconnectionDelayMax: 10000,
-        });
+    const socket = io(BACKEND_URL, {
+      reconnectionDelay: 2000,
+      reconnectionDelayMax: 10000,
+    });
 
-        socket.on("connect", () => {
-          console.log("Socket Handshake successful");
-          set(() => ({ isConnected: true, isConnectionFailed: false }));
+    socket.on("connect", () => set({ isConnected: true }));
+    socket.on("disconnect", () => set({ isConnected: false }));
 
-          // Fetch active alerts on connect
-          socket.emit("getAlerts", {}, (res: { alerts?: Alert[] }) => {
-            if (res?.alerts) {
-              useAlertStore.getState().setAlerts(res.alerts);
-            }
-          });
-        });
+    socket.on("initialState", (state: InitialState) => {
+      set({
+        fleetUpdates: state.ships.map((ship) => toShip(ship)),
+        restrictedZones: state.zones,
+        isRunning: state.running,
+      });
+      useAlertStore.getState().setAlerts(state.alerts);
+      useRoleStore.getState().setServerRoleState(state.roleState);
+      void useRoleStore.getState().reclaimRole();
+    });
 
-        socket.on("disconnect", () => {
-          console.log("Socket Handshake disconnected");
-          set(() => ({ isConnected: false }));
-        });
-
-        // Listen for individual alert updates
-        socket.on("alert", (incomingAlert: Alert) => {
-          useAlertStore.getState().addOrUpdateAlert(incomingAlert);
-        });
-
-        // Listen for active alerts list
-        socket.on("alerts", (incomingAlerts: Alert[]) => {
-          useAlertStore.getState().setAlerts(incomingAlerts);
-        });
-
-        socket.on("fleetUpdate", (newData: BackendShipPayload[]) => {
-          set((state) => {
-            const oldData = state.fleetUpdates;
-
-            const merged = newData.map((incomingShip) => {
-              const oldShip = oldData.find(
-                (old) => old.shipId === incomingShip.shipId,
-              );
-
-              const normalizedPosition: [number, number] = [
-                incomingShip.position.lat,
-                incomingShip.position.long,
-              ];
-
-              const preservedPath =
-                incomingShip.path !== undefined
-                  ? incomingShip.path
-                  : oldShip?.path;
-
-              const rawStatus = incomingShip.status ?? Status.NORMAL;
-              const normalizedStatus =
-                rawStatus.toUpperCase() as unknown as Status;
-
-              return {
-                ...oldShip,
-                ...incomingShip,
-                position: normalizedPosition,
-                path: preservedPath,
-                status: normalizedStatus,
-              } as ShipConfig;
-            });
-
-            return { fleetUpdates: merged };
-          });
-        });
-
-        socket.io.on("reconnect_attempt", (attempt: number) => {
-          console.log(`Reconnection attempt #${attempt}...`);
-        });
-
-        socket.io.on("reconnect_failed", () => {
-          toast.error("Max reconnection attempts reached. Giving up.");
-          set({ isConnectionFailed: true, isConnected: false });
-        });
-
-        set({ socket });
-      },
-
-      startSimulator: () => {
-        const { socket, isConnected } = get();
-        if (socket && isConnected) {
-          socket.emit("startSimulator", {}, () => {
-            toast.success("Server acknowledged startSimulator");
-          });
-          set(() => ({ isStarted: true }));
-        } else {
-          toast.error("Cannot start simulator: Socket is not connected");
-        }
-      },
-      stopSimulator: () => {
-        const { socket, isConnected } = get();
-        if (socket && isConnected) {
-          socket.emit("stopSimulator", {}, () => {
-            toast.success("Server acknowledged stopSimulator");
-          });
-          set(() => ({ isStarted: false }));
-        } else {
-          toast.error("Cannot stop simulator: Socket is not connected");
-        }
-      },
-    }),
-    {
-      name: "fleet-storage",
-      partialize: (state) => ({
-        restrictedAreas: state.restrictedAreas,
+    socket.on("fleetUpdate", (ships: BackendShipPayload[]) =>
+      set(({ fleetUpdates }) => {
+        const previous = new Map(fleetUpdates.map((s) => [s.shipId, s]));
+        return {
+          fleetUpdates: ships.map((s) => toShip(s, previous.get(s.shipId))),
+        };
       }),
-    },
-  ),
-);
+    );
+    socket.on("zones", (restrictedZones: RestrictedZone[]) =>
+      set({ restrictedZones }),
+    );
+    socket.on("simulatorState", ({ running }: { running: boolean }) =>
+      set({ isRunning: running }),
+    );
+    socket.on("roleState", (state: ServerRoleState) =>
+      useRoleStore.getState().setServerRoleState(state),
+    );
+    socket.on("alert", (alert: Alert) =>
+      useAlertStore.getState().addOrUpdateAlert(alert),
+    );
+    socket.on("alerts", (alerts: Alert[]) =>
+      useAlertStore.getState().setAlerts(alerts),
+    );
+
+    set({ socket });
+  },
+}));
+
+/**
+ * Sends a command and waits for the server's answer. Shows a toast and
+ * resolves to null if the command was refused or could not be delivered.
+ */
+export async function sendToServer<T extends object = object>(
+  event: string,
+  data: object = {},
+): Promise<T | null> {
+  const { socket } = useFleetStore.getState();
+  if (!socket?.connected) {
+    toast.error("Not connected to the server");
+    return null;
+  }
+  try {
+    const ack: T & { error?: string } = await socket
+      .timeout(5000)
+      .emitWithAck(event, data);
+    if (ack.error) {
+      toast.error(ack.error);
+      return null;
+    }
+    return ack;
+  } catch {
+    toast.error("The server did not respond");
+    return null;
+  }
+}

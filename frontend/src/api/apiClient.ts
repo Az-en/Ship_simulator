@@ -1,7 +1,8 @@
 import axios, { AxiosError, AxiosResponse } from "axios";
+import { BACKEND_URL } from "@/lib/config";
 
 const apiClient = axios.create({
-  baseURL: process.env.BACKEND_URL || "http://localhost:4000",
+  baseURL: BACKEND_URL,
   timeout: 10000,
   headers: {
     "Content-Type": "application/json",

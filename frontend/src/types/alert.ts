@@ -1,6 +1,8 @@
-﻿export enum AlertType {
+export enum AlertType {
   GEOFENCE_BREACH = "GEOFENCE_BREACH",
   PROXIMITY_WARNING = "PROXIMITY_WARNING",
+  STRANDED = "STRANDED",
+  FUEL = "FUEL",
 }
 
 export enum AlertSeverity {
@@ -17,9 +19,9 @@ export enum AlertStatus {
 
 export interface Alert {
   id: string;
-  type: AlertType | string;
-  severity: AlertSeverity | string;
-  status: AlertStatus | string;
+  type: AlertType;
+  severity: AlertSeverity;
+  status: AlertStatus;
   message: string;
   timestamp: string;
   shipId?: string;
@@ -33,4 +35,6 @@ export interface Alert {
   distanceKm?: number;
   acknowledgedAt?: string;
   resolvedAt?: string;
+  /** The cause has ended, but nobody has acknowledged the alert yet */
+  clearedAt?: string;
 }

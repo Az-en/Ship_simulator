@@ -1,32 +1,38 @@
-// 1. Match the exact Enum from the backend
+// Mirrors the backend enum, except NORMAL, which the backend sends in lowercase.
+// fleetStore uppercases every status on receipt.
 export enum Status {
-  NORMAL = "normal",
+  NORMAL = "NORMAL",
   REROUTING = "REROUTING",
   DISTRESSED = "DISTRESSED",
   STOPPED = "STOPPED",
   ARRIVED = "ARRIVED",
+  STRANDED = "STRANDED",
+  INSUFFICIENT_FUEL = "INSUFFICIENT_FUEL",
+  OUT_OF_FUEL = "OUT_OF_FUEL",
 }
 
-// 2. What the backend actually sends over the WebSocket
+// What the backend sends over the WebSocket
 export interface BackendShipPayload {
   shipId: string;
   name: string;
   destination: string;
-  position: { lat: number; long: number }; // Backend format
+  position: { lat: number; long: number };
   speed: number;
   heading: number;
-  fuel: number;
+  fuel: number; // tons
+  fuelCapacity: number; // tons at the start of the voyage
+  canReachDestination: boolean;
   cargo: string;
-  status: Status;
-  hasArrived: boolean | null;
-  path?: [number, number][]; // Optional because of backend conditional spread
+  status: string;
+  hasArrived: boolean;
+  path?: [number, number][] | null; // Only sent when it changed
 }
 
-// 3. What your Zustand store and UI components use
+// What the stores and components use
 export interface ShipConfig extends Omit<
   BackendShipPayload,
-  "position" | "path"
+  "position" | "status"
 > {
   position: [number, number]; // Leaflet format
-  path?: [number, number][] | null;
+  status: Status;
 }

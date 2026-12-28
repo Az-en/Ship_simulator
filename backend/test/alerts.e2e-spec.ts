@@ -1,129 +1,96 @@
-import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { Server } from 'http';
+import { AddressInfo } from 'net';
+import { io, Socket } from 'socket.io-client';
 import request from 'supertest';
+import { Alert } from '../src/simulator/alerts/alert.model';
 import { AppModule } from './../src/app.module';
-import { SimulatorService } from '../src/simulator/simulator.service';
-import { AlertsService } from '../src/simulator/alerts/alerts.service';
-import { AlertType, AlertStatus } from '../src/simulator/alerts/alert.model';
 
-describe('Alerts Pipeline & Endpoints (e2e)', () => {
-  let app: INestApplication;
-  let simulatorService: SimulatorService;
-  let alertsService: AlertsService;
+interface Ack {
+  error?: string;
+  success?: boolean;
+  alert?: Alert;
+}
+
+describe('Fleet over WebSocket (e2e)', () => {
+  let app: INestApplication<Server>;
+  let command: Socket;
+  let captain: Socket;
+
+  const once = <T>(socket: Socket, event: string) =>
+    new Promise<T>((resolve) => socket.once(event, resolve));
+  const send = (socket: Socket, event: string, data: object = {}) =>
+    socket.emitWithAck(event, data) as Promise<Ack>;
+  const connect = async () => {
+    const { port } = app.getHttpServer().address() as AddressInfo;
+    const socket = io(`http://127.0.0.1:${port}`, { forceNew: true });
+    const state = await once<{ zones: unknown[]; ships: unknown[] }>(
+      socket,
+      'initialState',
+    );
+    return { socket, state };
+  };
 
   beforeAll(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+    const module = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
-
-    app = moduleFixture.createNestApplication();
-    await app.init();
-
-    simulatorService = app.get<SimulatorService>(SimulatorService);
-    alertsService = app.get<AlertsService>(AlertsService);
+    app = module.createNestApplication();
+    await app.listen(0, '127.0.0.1');
+    command = (await connect()).socket;
+    captain = (await connect()).socket;
+    await send(command, 'claimRole', { role: 'COMMAND' });
+    await send(captain, 'claimRole', { role: 'CAPTAIN', shipId: 'MV-1' });
   });
 
   afterAll(async () => {
-    simulatorService.stopSimulation();
+    await send(command, 'stopSimulator');
+    command.close();
+    captain.close();
     await app.close();
   });
 
-  it('GET /simulator/alerts initially returns empty or clean list', async () => {
-    const res = await request(app.getHttpServer())
-      .get('/simulator/alerts')
-      .expect(200);
-
-    expect(Array.isArray(res.body)).toBe(true);
+  it('has no REST routes that change state', async () => {
+    const server = app.getHttpServer();
+    await request(server).post('/simulator/start').expect(404);
+    await request(server).post('/simulator/zones').send({}).expect(404);
+    await request(server).get('/simulator/alerts').expect(200);
   });
 
-  it('POST /simulator/zones creates a restricted zone and detects geofence breaches', async () => {
-    // Ship MV-1 is at [26.55, 56.2]
-    const ships = simulatorService.getShips();
-    const mv1 = ships.find((s) => s.getId() === 'MV-1') || ships[0];
-    const pos = mv1.getPosition();
-
-    const restrictedArea = {
-      id: 'strait-zone-1',
-      name: 'Strait Sector 1 Blockade',
+  it('shares a zone and its breach alert with everyone', async () => {
+    // MV-1 starts at [26.55, 56.2]
+    const zone = {
+      name: 'Blockade',
       coordinates: [
-        { lat: pos.lat - 0.2, lng: pos.long - 0.2 },
-        { lat: pos.lat + 0.2, lng: pos.long - 0.2 },
-        { lat: pos.lat + 0.2, lng: pos.long + 0.2 },
-        { lat: pos.lat - 0.2, lng: pos.long + 0.2 },
-        { lat: pos.lat - 0.2, lng: pos.long - 0.2 },
+        [
+          { lat: 26.4, lng: 56.05 },
+          { lat: 26.7, lng: 56.05 },
+          { lat: 26.7, lng: 56.35 },
+          { lat: 26.4, lng: 56.35 },
+        ],
       ],
     };
-
-    // Add zone via REST endpoint
-    await request(app.getHttpServer())
-      .post('/simulator/zones')
-      .send(restrictedArea)
-      .expect(201);
-
-    // Trigger tick
-    simulatorService.tick();
-
-    // Check alerts
-    const alertsRes = await request(app.getHttpServer())
-      .get('/simulator/alerts')
-      .expect(200);
-
-    expect(alertsRes.body.length).toBeGreaterThan(0);
-    const geofenceAlert = alertsRes.body.find(
-      (a: any) =>
-        a.type === AlertType.GEOFENCE_BREACH && a.shipId === mv1.getId(),
+    expect(await send(captain, 'NewRestrictidArea', zone)).toHaveProperty(
+      'error',
     );
 
-    expect(geofenceAlert).toBeDefined();
-    expect(geofenceAlert.shipId).toBe(mv1.getId());
-    expect(geofenceAlert.zoneName).toBe('Strait Sector 1 Blockade');
-    expect(geofenceAlert.timestamp).toBeDefined();
+    const zones = once<unknown[]>(captain, 'zones');
+    const alert = once<Alert>(captain, 'alert');
+    await send(command, 'NewRestrictidArea', zone);
+    expect(await zones).toHaveLength(1);
+    expect(await alert).toMatchObject({ zoneName: 'Blockade' });
 
-    // Test acknowledge endpoint
-    const ackRes = await request(app.getHttpServer())
-      .post(`/simulator/alerts/${geofenceAlert.id}/acknowledge`)
-      .expect(201);
-
-    expect(ackRes.body.status).toBe('Acknowledged');
-    expect(ackRes.body.alert.status).toBe(AlertStatus.ACKNOWLEDGED);
-
-    // Test resolve endpoint
-    const resolveRes = await request(app.getHttpServer())
-      .post(`/simulator/alerts/${geofenceAlert.id}/resolve`)
-      .expect(201);
-
-    expect(resolveRes.body.status).toBe('Resolved');
-    expect(resolveRes.body.alert.status).toBe(AlertStatus.RESOLVED);
+    const late = await connect();
+    expect(late.state.zones).toHaveLength(1);
+    expect(late.state.ships).toHaveLength(15);
+    late.socket.close();
   });
 
-  it('generates proximity warning when ships come within 2 km of each other', async () => {
-    const ships = simulatorService.getShips();
-    const ship1 = ships[0];
-    const ship2 = ships[1];
-
-    // Place ship2 within ~1 km of ship1
-    const p1 = ship1.getPosition();
-    ship2.getPosition().lat = p1.lat + 0.008;
-    ship2.getPosition().long = p1.long;
-
-    // Run tick
-    simulatorService.tick();
-
-    const alertsRes = await request(app.getHttpServer())
-      .get('/simulator/alerts')
-      .expect(200);
-
-    const proxAlert = alertsRes.body.find(
-      (a: any) =>
-        a.type === AlertType.PROXIMITY_WARNING &&
-        a.shipIds?.includes(ship1.getId()) &&
-        a.shipIds?.includes(ship2.getId()),
-    );
-
-    expect(proxAlert).toBeDefined();
-    expect(proxAlert.shipIds).toContain(ship1.getId());
-    expect(proxAlert.shipIds).toContain(ship2.getId());
-    expect(proxAlert.distance).toBeLessThanOrEqual(2.0);
-    expect(proxAlert.timestamp).toBeDefined();
+  it('gives both clients the same fleet update', async () => {
+    const both = [once(command, 'fleetUpdate'), once(captain, 'fleetUpdate')];
+    await send(command, 'startSimulator');
+    const [a, b] = await Promise.all(both);
+    expect(a).toEqual(b);
   });
 });

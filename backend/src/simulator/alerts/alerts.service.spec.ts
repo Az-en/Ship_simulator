@@ -55,20 +55,49 @@ describe('AlertsService', () => {
       expect(service.getActiveAlerts().length).toBe(1);
     });
 
-    it('should resolve geofence breach when ship exits zone', () => {
-      service.dispatchGeofenceBreach(
-        'MV-1',
-        'Aurora',
-        'zone-123',
-        'Strait Blockade Zone',
-      );
-      expect(service.getActiveAlerts().length).toBe(1);
+    const breach = () =>
+      service.dispatchGeofenceBreach('MV-1', 'Aurora', 'zone-123', 'Zone');
 
-      const resolved = service.resolveGeofenceBreach('MV-1', 'zone-123');
-      expect(resolved).not.toBeNull();
-      expect(resolved?.status).toBe(AlertStatus.RESOLVED);
-      expect(resolved?.resolvedAt).toBeDefined();
-      expect(service.getActiveAlerts().length).toBe(0);
+    it('should stay active after the ship leaves, until acknowledged', () => {
+      const alert = breach();
+      service.endGeofenceBreach('MV-1', 'zone-123');
+      expect(alert.status).toBe(AlertStatus.ACTIVE);
+      expect(alert.clearedAt).toBeDefined();
+
+      service.acknowledgeAlert(alert.id);
+      expect(alert.status).toBe(AlertStatus.RESOLVED);
+      expect(service.getActiveAlerts()).toHaveLength(0);
+    });
+
+    it('should resolve an acknowledged alert when the ship leaves', () => {
+      const alert = breach();
+      service.acknowledgeAlert(alert.id);
+      expect(alert.status).toBe(AlertStatus.ACKNOWLEDGED);
+      service.endGeofenceBreach('MV-1', 'zone-123');
+      expect(alert.status).toBe(AlertStatus.RESOLVED);
+    });
+
+    it('should not fire again after a manual resolve until re-entry', () => {
+      const first = breach();
+      service.resolveAlert(first.id);
+      breach();
+      expect(service.getActiveAlerts()).toHaveLength(0);
+
+      service.endGeofenceBreach('MV-1', 'zone-123');
+      expect(breach().id).not.toBe(first.id);
+      expect(service.getActiveAlerts()).toHaveLength(1);
+    });
+  });
+
+  describe('Fuel alerts', () => {
+    it('should replace the low fuel warning when the ship runs dry', () => {
+      const low = service.dispatchInsufficientFuel('MV-7', 'Gharial');
+      service.dispatchOutOfFuel('MV-7', 'Gharial');
+      expect(low.status).toBe(AlertStatus.RESOLVED);
+      expect(service.getActiveAlerts()).toHaveLength(1);
+      expect(service.getActiveAlerts()[0].severity).toBe(
+        AlertSeverity.CRITICAL,
+      );
     });
   });
 

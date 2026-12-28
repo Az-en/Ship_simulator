@@ -1,158 +1,49 @@
-﻿import { create } from "zustand";
-import { Alert, AlertStatus, AlertType } from "@/types/alert";
+import { create } from "zustand";
 import { toast } from "sonner";
-import { useFleetStore } from "./fleetStore";
+import { Alert, AlertSeverity, AlertStatus } from "@/types/alert";
+import { sendToServer } from "./fleetStore";
+import { useRoleStore } from "./role";
 
 interface AlertState {
+  /** Active and acknowledged alerts */
   alerts: Alert[];
-  alertHistory: Alert[];
-
-  // Actions
   setAlerts: (alerts: Alert[]) => void;
   addOrUpdateAlert: (alert: Alert) => void;
   acknowledgeAlert: (alertId: string) => void;
   resolveAlert: (alertId: string) => void;
-  clearResolvedAlerts: () => void;
+}
+
+/** Captains only deal with alerts about their own ship. */
+export function isAlertVisible(alert: Alert, captainShipId: string | null) {
+  if (!captainShipId) return true;
+  return (alert.shipIds ?? [alert.shipId]).includes(captainShipId);
+}
+
+function notify(alert: Alert) {
+  if (!isAlertVisible(alert, useRoleStore.getState().captainShipId)) return;
+  if (alert.severity === AlertSeverity.CRITICAL) toast.error(alert.message);
+  else toast.warning(alert.message);
 }
 
 export const useAlertStore = create<AlertState>()((set, get) => ({
   alerts: [],
-  alertHistory: [],
 
-  setAlerts: (incomingAlerts: Alert[]) => {
-    const active = incomingAlerts.filter(
-      (a) =>
-        a.status === AlertStatus.ACTIVE ||
-        a.status === AlertStatus.ACKNOWLEDGED ||
-        a.status === "ACTIVE" ||
-        a.status === "ACKNOWLEDGED",
-    );
-    const resolved = incomingAlerts.filter(
-      (a) => a.status === AlertStatus.RESOLVED || a.status === "RESOLVED",
-    );
+  setAlerts: (alerts) => set({ alerts: [...alerts].reverse() }), // newest first
 
-    set((state) => ({
-      alerts: active,
-      alertHistory: [
-        ...resolved,
-        ...state.alertHistory.filter(
-          (h) => !resolved.some((r) => r.id === h.id),
-        ),
-      ],
-    }));
-  },
-
-  addOrUpdateAlert: (alert: Alert) => {
-    const isResolved =
-      alert.status === AlertStatus.RESOLVED || alert.status === "RESOLVED";
-
-    if (isResolved) {
-      set((state) => ({
-        alerts: state.alerts.filter((a) => a.id !== alert.id),
-        alertHistory: [
-          alert,
-          ...state.alertHistory.filter((h) => h.id !== alert.id),
-        ],
-      }));
-      return;
+  addOrUpdateAlert: (alert) => {
+    const { alerts } = get();
+    if (alert.status === AlertStatus.RESOLVED) {
+      set({ alerts: alerts.filter((a) => a.id !== alert.id) });
+    } else if (alerts.some((a) => a.id === alert.id)) {
+      set({ alerts: alerts.map((a) => (a.id === alert.id ? alert : a)) });
+    } else {
+      set({ alerts: [alert, ...alerts] });
+      notify(alert);
     }
-
-    set((state) => {
-      const existingIndex = state.alerts.findIndex((a) => a.id === alert.id);
-
-      if (existingIndex >= 0) {
-        // In-place update (e.g. proximity distance change or status update)
-        const updated = [...state.alerts];
-        updated[existingIndex] = alert;
-        return { alerts: updated };
-      }
-
-      // New incoming alert: trigger desktop toast notification
-      if (
-        alert.severity === "CRITICAL" ||
-        alert.type === AlertType.GEOFENCE_BREACH
-      ) {
-        toast.error(alert.message, {
-          description: `Ship: ${alert.shipId || alert.shipName || "Unknown"} | Zone: ${alert.zoneName || ""}`,
-        });
-      } else {
-        toast.warning(alert.message, {
-          description: alert.shipIds
-            ? `Ships: ${alert.shipIds.join(" & ")}`
-            : undefined,
-        });
-      }
-
-      return {
-        alerts: [alert, ...state.alerts],
-      };
-    });
   },
 
-  acknowledgeAlert: (alertId: string) => {
-    // Send acknowledgement to backend if socket connected
-    const socket = useFleetStore.getState().socket;
-    if (socket) {
-      socket.emit(
-        "acknowledgeAlert",
-        { alertId },
-        (res: { alert?: Alert; status?: string }) => {
-          if (res?.alert) {
-            get().addOrUpdateAlert(res.alert);
-          }
-        },
-      );
-    }
-
-    // Optimistic local state update
-    set((state) => ({
-      alerts: state.alerts.map((a) =>
-        a.id === alertId
-          ? {
-              ...a,
-              status: AlertStatus.ACKNOWLEDGED,
-              acknowledgedAt: new Date().toISOString(),
-            }
-          : a,
-      ),
-    }));
-  },
-
-  resolveAlert: (alertId: string) => {
-    // Send resolution to backend if socket connected
-    const socket = useFleetStore.getState().socket;
-    if (socket) {
-      socket.emit(
-        "resolveAlert",
-        { alertId },
-        (res: { alert?: Alert; status?: string }) => {
-          if (res?.alert) {
-            get().addOrUpdateAlert(res.alert);
-          }
-        },
-      );
-    }
-
-    // Optimistic local state update: move to resolved history
-    set((state) => {
-      const alert = state.alerts.find((a) => a.id === alertId);
-      if (!alert) return state;
-
-      const resolvedAlert = {
-        ...alert,
-        status: AlertStatus.RESOLVED,
-        resolvedAt: new Date().toISOString(),
-      };
-
-      return {
-        alerts: state.alerts.filter((a) => a.id !== alertId),
-        alertHistory: [
-          resolvedAlert,
-          ...state.alertHistory.filter((h) => h.id !== alertId),
-        ],
-      };
-    });
-  },
-
-  clearResolvedAlerts: () => set({ alertHistory: [] }),
+  // The server broadcasts the result to everyone, including this client
+  acknowledgeAlert: (alertId) =>
+    void sendToServer("acknowledgeAlert", { alertId }),
+  resolveAlert: (alertId) => void sendToServer("resolveAlert", { alertId }),
 }));

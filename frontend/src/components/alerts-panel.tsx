@@ -1,9 +1,10 @@
-﻿"use client";
+"use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { useAlertStore } from "@/stores/alertStore";
+import { isAlertVisible, useAlertStore } from "@/stores/alertStore";
+import { useRoleStore } from "@/stores/role";
 import { useFleetStore } from "@/stores/fleetStore";
-import { AlertStatus, AlertType, Alert } from "@/types/alert";
+import { AlertStatus, AlertType } from "@/types/alert";
 import {
   AlertTriangle,
   ShieldAlert,
@@ -31,7 +32,10 @@ function formatTimestamp(isoString?: string): string {
 }
 
 export default function AlertsPanel() {
-  const alerts = useAlertStore((state) => state.alerts);
+  const captainShipId = useRoleStore((state) => state.captainShipId);
+  const alerts = useAlertStore((state) => state.alerts).filter((alert) =>
+    isAlertVisible(alert, captainShipId),
+  );
   const acknowledgeAlert = useAlertStore((state) => state.acknowledgeAlert);
   const resolveAlert = useAlertStore((state) => state.resolveAlert);
 
@@ -80,19 +84,11 @@ export default function AlertsPanel() {
   }, [handleMouseMove, handleMouseUp]);
   // --------------------
 
-  // Filter into Geofence breaches vs Proximity / Emergency alerts
   const geofenceAlerts = alerts.filter(
-    (a) =>
-      a.type === AlertType.GEOFENCE_BREACH ||
-      a.type === "GEOFENCE_BREACH" ||
-      (!!a.zoneName && a.type !== AlertType.PROXIMITY_WARNING),
+    (a) => a.type === AlertType.GEOFENCE_BREACH,
   );
-
   const emergencyAlerts = alerts.filter(
-    (a) =>
-      a.type === AlertType.PROXIMITY_WARNING ||
-      a.type === "PROXIMITY_WARNING" ||
-      (!geofenceAlerts.includes(a) && a.severity === "CRITICAL"),
+    (a) => a.type !== AlertType.GEOFENCE_BREACH,
   );
 
   return (
@@ -140,8 +136,7 @@ export default function AlertsPanel() {
                 const isSelected =
                   !!alert.shipId && alert.shipId === selectedShipId;
                 const isAcknowledged =
-                  alert.status === AlertStatus.ACKNOWLEDGED ||
-                  alert.status === "ACKNOWLEDGED";
+                  alert.status === AlertStatus.ACKNOWLEDGED;
 
                 return (
                   <div
@@ -163,6 +158,7 @@ export default function AlertsPanel() {
                       )}
                       <p className="text-xs text-slate-300 truncate font-medium">
                         {alert.message}
+                        {alert.clearedAt && " (has since left)"}
                       </p>
                     </div>
 
@@ -187,7 +183,7 @@ export default function AlertsPanel() {
                           </button>
                         ) : (
                           <span className="px-1.5 py-0.5 rounded bg-gray-800 text-gray-400 text-[10px] font-mono">
-                            Ack'd
+                            Acknowledged
                           </span>
                         )}
 
@@ -241,8 +237,7 @@ export default function AlertsPanel() {
                 const isSelected =
                   !!targetShipId && targetShipId === selectedShipId;
                 const isAcknowledged =
-                  alert.status === AlertStatus.ACKNOWLEDGED ||
-                  alert.status === "ACKNOWLEDGED";
+                  alert.status === AlertStatus.ACKNOWLEDGED;
 
                 const shipLabel = alert.shipIds
                   ? alert.shipIds.join(" ↔ ")
@@ -295,7 +290,7 @@ export default function AlertsPanel() {
                           </button>
                         ) : (
                           <span className="px-1.5 py-0.5 rounded bg-gray-800 text-gray-400 text-[10px] font-mono">
-                            Ack'd
+                            Acknowledged
                           </span>
                         )}
 

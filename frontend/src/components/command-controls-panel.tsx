@@ -1,6 +1,6 @@
-﻿"use client";
+"use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   MapPin,
   Milestone,
@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { PORTS as FALLBACK_PORTS } from "@/lib/fleet-data";
 import { ShipConfig, Status } from "@/types/ship";
-import { useFleetStore } from "@/stores/fleetStore";
+import { sendToServer } from "@/stores/fleetStore";
 import { useCoordinatesStore } from "@/stores/coordinatesStore";
 import { toast } from "sonner";
 
@@ -27,7 +27,6 @@ export function CommandControlsPanel({
   ship,
   readOnly,
 }: CommandControlsPanelProps) {
-  const socket = useFleetStore((state) => state.socket);
   const backendPorts = useCoordinatesStore((state) => state.ports);
 
   // Normalize port list from coordinates store or fallback
@@ -43,126 +42,46 @@ export function CommandControlsPanel({
   const effectiveShipId = selectedShipId ?? ship?.shipId ?? null;
   const disabled = !effectiveShipId || readOnly;
 
-  const [selectedPort, setSelectedPort] = useState<string>("");
+  const [selectedPort, setSelectedPort] = useState(ship?.destination ?? "");
 
-  // Sync selected destination port with current ship's destination
-  useEffect(() => {
-    if (ship?.destination) {
-      setSelectedPort(ship.destination);
-    } else {
-      setSelectedPort("");
-    }
-  }, [ship?.shipId, ship?.destination, selectedShipId]);
+  const shipName = ship?.name || effectiveShipId;
+
+  const sendDirective = async (
+    event: string,
+    data: object,
+    description: string,
+  ) => {
+    const ack = await sendToServer(event, { shipId: effectiveShipId, ...data });
+    if (ack) toast.success(`${description} for ${shipName}`);
+  };
 
   const handleHoldPosition = () => {
-    if (!effectiveShipId) {
-      toast.error("No vessel selected to command");
+    if (ship?.status === Status.STOPPED) {
+      toast.info("Ship already stopped");
       return;
     }
-
-    // Guard clause: check if ship is already stopped
-    const isAlreadyStopped =
-      ship?.status === Status.STOPPED ||
-      String(ship?.status).toUpperCase() === "STOPPED";
-
-    if (isAlreadyStopped) {
-      toast.info("Ship already Stopped");
-      return;
-    }
-
-    if (!socket) {
-      toast.error("Cannot send directive: Socket is not connected");
-      return;
-    }
-
-    socket.emit("DirectiveStop", { shipId: effectiveShipId }, (ack?: any) => {
-      if (ack?.error) {
-        toast.error(ack.error);
-      }
-    });
-
-    const shipName = ship?.name || effectiveShipId;
-    toast.success(`Directive sent: Hold Position for ${shipName}`);
+    void sendDirective("DirectiveStop", {}, "Hold position");
   };
 
   const handleResumeCourse = () => {
-    if (!effectiveShipId) {
-      toast.error("No vessel selected to command");
+    if (ship?.status === Status.NORMAL) {
+      toast.info(`${shipName} is already on course`);
       return;
     }
-
-    const shipName = ship?.name || effectiveShipId;
-
-    // Guard clause: check if ship is already normal
-    const isAlreadyNormal =
-      ship?.status === Status.NORMAL ||
-      String(ship?.status).toUpperCase() === "NORMAL";
-
-    if (isAlreadyNormal) {
-      toast.info(`Ship: ${shipName} is already on course (Status: NORMAL)`);
-      return;
-    }
-
-    if (!socket) {
-      toast.error("Cannot send directive: Socket is not connected");
-      return;
-    }
-
-    socket.emit("DirectiveResume", { shipId: effectiveShipId }, (ack?: any) => {
-      if (ack?.error) {
-        toast.error(ack.error);
-      }
-    });
-
-    toast.success(`Directive sent: Resume Course for ${shipName}`);
+    void sendDirective("DirectiveResume", {}, "Resume course");
   };
 
   const handleSetCourse = () => {
-    if (!effectiveShipId) {
-      toast.error("No vessel selected to command");
-      return;
-    }
-
-    if (!selectedPort) {
-      toast.error("Please select a destination port");
-      return;
-    }
-
-    const shipName = ship?.name || effectiveShipId;
-    const currentPort = portsList.find((p) => p.id === ship?.destination);
-    const newPort = portsList.find((p) => p.id === selectedPort);
-    const portDisplayName = currentPort?.name || ship?.destination || selectedPort;
-
-    // Guard clause: check if the new selectedPort is the same as the current destination
+    const portName =
+      portsList.find((p) => p.id === selectedPort)?.name || selectedPort;
     if (selectedPort === ship?.destination) {
-      toast.info(
-        `Ship: ${shipName} is already travelling to selected Port: ${portDisplayName}`,
-      );
+      toast.info(`${shipName} is already assigned to ${portName}`);
       return;
     }
-
-    if (!socket) {
-      toast.error("Cannot send directive: Socket is not connected");
-      return;
-    }
-
-    socket.emit(
+    void sendDirective(
       "DirectiveNewCourse",
-      {
-        shipId: effectiveShipId,
-        portId: selectedPort,
-        destination: selectedPort,
-        portName: newPort?.name || selectedPort,
-      },
-      (ack?: any) => {
-        if (ack?.error) {
-          toast.error(ack.error);
-        }
-      },
-    );
-
-    toast.success(
-      `Directive sent: Course set to ${newPort?.name || selectedPort} for ${shipName}`,
+      { portId: selectedPort },
+      `Course set to ${portName}`,
     );
   };
 
