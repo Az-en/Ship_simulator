@@ -85,15 +85,17 @@ This platform provides an end-to-end operational environment for monitoring, rou
   - Simulates physical movement across waypoints along calculated trajectories.
   - Mitigates JavaScript event-loop drift by calculating `drift = now - expectedNextTick` on each cycle and dynamically tuning the subsequent `setTimeout` delay (`Math.max(0, 1000 - drift)`).
 - **A\* Pathfinding & Safety Margins (`src/ship-routing/ship-routing.service.ts` & `src/utils/geoMath.ts`)**:
-  - Operates on a coordinate graph of navigable water nodes (`data/nav-graph.json`).
-  - Automatically recalculates a clean baseline graph on startup (`createNavigableGrid([])`) to prevent persisted zones from leaking across server restarts.
-  - When restricted zones are submitted, `@turf/buffer` generates an expanded safety envelope (+0.2 km). Affected nodes are removed from the graph, and ships with intersecting trajectories are transitioned to `REROUTING` while background workers recalculate safe routes.
+  - Builds an in-memory grid of navigable water nodes from `data/fleet.json` on startup.
+  - Each restricted zone gets a 0.2 km safety buffer. Grid nodes inside a zone and edges crossing one are removed, and ships whose route is affected switch to `REROUTING` while new routes are computed in the background.
+  - Ships with no safe route become `STRANDED` and are retried whenever the zones change.
 - **Automated Collision & Geofence Alert Pipeline (`src/simulator/alerts/alerts.service.ts`)**:
   - **Geofence Breaches**: Tests ship coordinates against all active restricted polygons using ray-casting (`isPointInZone`).
   - **Proximity Warnings**: Calculates Haversine distances across all unique ship pairs ($O(n^2)$ matrix over 15 vessels). Ships within 2.0 km trigger a `PROXIMITY_WARNING`.
-  - Alerts are stateful: continuous breaches update timestamps without spamming duplicates, and clearing conditions automatically transition alerts to `RESOLVED`.
+  - **Stranded and fuel alerts** use the same pipeline.
+  - Geofence alerts stay active after the ship leaves, until someone acknowledges or resolves them. Other alerts resolve when their cause ends.
 - **In-Memory Role Locking (`src/simulator/roles/role.service.ts`)**:
   - Tracks client socket assignments. Rejects duplicate claims with structured errors and returns the freshest role availability state.
+  - The gateway checks the role on every command: only Command can control the simulator, zones and ships, and captains can only handle alerts about their own ship.
   - Implements `OnGatewayDisconnect` to automatically unlock roles when a socket disconnects, broadcasting updated states immediately.
 
 ---
@@ -107,11 +109,11 @@ This platform provides an end-to-end operational environment for monitoring, rou
     - Bounding box and ocean navigable water polygons.
     - Port coordinates with labeled tooltips.
     - 15 ship markers displaying vessel names, status badges, dynamic rotational headings, and path polylines.
-  - Integrated **Leaflet-Draw (`EditControl`)**: Enables operators to draw polygon exclusion zones directly on the ocean surface, immediately sending coordinates to the backend via WebSocket.
+  - Integrated **Leaflet-Draw (`EditControl`)**: Lets Command draw, edit and delete exclusion zones. The backend holds the zones and broadcasts them to every client.
 - **State Management (Zustand 5)**:
   - `useFleetStore`: Manages the Socket.IO client instance, connection states, 1 Hz fleet telemetry snapshots, selected ship selection, and simulation start/stop controls.
   - `useRoleStore`: Tracks local session role (`COMMAND`, `CAPTAIN`), assigned vessel ID, and server role availability snapshots (`serverRoleState`).
-  - `useAlertStore`: Manages active, acknowledged, and resolved alerts received via real-time socket events.
+  - `useAlertStore`: Manages active and acknowledged alerts received via real-time socket events.
   - `useCoordinatesStore`: Stores bounding box, port definitions, and navigable water polygons fetched on initialization.
 - **Scoped Operational Views & Route Protection (`src/app/fleet/layout.tsx` & `src/components/Sidebar.tsx`)**:
   - Route guard redirects unauthenticated users or users without a claimed role back to `/`.
@@ -152,13 +154,20 @@ cd Ship_simulator
 
 2. Verify backend configuration files in `backend/data/`:
    - `fleet.json` (Fleet configurations, bounding box, ports, water boundaries)
-   - `nav-graph.json` (Precomputed ocean navigation grid)
 
 3. Start the backend development server:
    ```bash
    npm run start:dev
    ```
    *The backend will boot on `http://localhost:4000` and `ws://localhost:4000`.*
+
+4. Optional environment variables, set in the shell before starting (the backend does not load `.env` files):
+
+   | Variable | Default | Meaning |
+   | :--- | :--- | :--- |
+   | `PORT` | `4000` | HTTP and WebSocket port |
+   | `SIM_TIME_SCALE` | `60` | Simulated seconds per real second (`1` is real time) |
+   | `FUEL_TONS_PER_NM` | `5` | Fuel burned per nautical mile |
 
 ---
 
@@ -170,9 +179,9 @@ cd Ship_simulator
    npm install
    ```
 
-2. Confirm or create the environment file `frontend/.env`:
+2. Only if the backend is not on `http://localhost:4000`, create `frontend/.env`:
    ```env
-   BACKEND_URL="http://localhost:4000"
+   NEXT_PUBLIC_BACKEND_URL="http://localhost:4000"
    ```
 
 3. Start the frontend Next.js development server:
@@ -180,6 +189,19 @@ cd Ship_simulator
    npm run dev
    ```
    *The web application will be accessible at `http://localhost:3000`.*
+
+---
+
+### Assumptions
+
+- **Time scale:** ships keep their official speeds in knots, but the simulation runs 60 times faster than real time by default so voyages finish in minutes.
+- **Fuel:** ships burn a fixed 5 tons per nautical mile. With the official fleet, only MV-7 lacks the fuel to reach its port.
+- **Navigable water:** one point of the supplied polygon is moved from `[26.5, 56.4]` to `[26.8, 56.75]`. In the original, the two shores cross at the Strait of Hormuz and leave 11 of the 15 ships with no route. The original is kept in `backend/data/originalData.json`.
+- **Roles:** a role belongs to one browser connection. Refreshing the page releases it.
+- **Waypoints:** a ship diverted to a waypoint sails through it, then continues to its port. If a new zone makes the waypoint unreachable, the ship heads straight for its port.
+- **Alarm:** critical alerts (zone breaches, stranded ships and empty tanks) sound every 5 seconds until acknowledged or resolved. Warnings sound once.
+- **Movement:** markers glide to each reported position, so they trail the server by up to a second. After a delay they catch up at no more than 1.2 times the ship's speed; after more than 10 seconds without updates they are repositioned.
+- **Weather** is not simulated.
 
 ---
 
@@ -216,24 +238,25 @@ Upon opening the application, operators land on the Role Selection screen:
 Once logged in, the primary operational console mounts:
 - **Top Navigation Bar**:
   - Displays session role badge (`COMMAND` or `CAPTAIN — Ship Name (ID)`).
-  - Simulator Execution Control (`Start Simulator`, Command only).
+  - Simulator control (`Start Simulator` / `Pause Simulator`, Command only).
   - Socket Link Health Indicator (`Link Secure` with real-time heartbeat animation).
   - UTC / Zulu Clock display.
+  - Mute button for alert sounds, which affects only that browser.
   - **Log Out** button: cleanly releases the socket role lock on the backend and returns to the home screen.
 - **Interactive Ocean Map Canvas**:
-  - Live vessel positions updating smoothly at 1 Hz.
+  - Vessel markers that glide between the server's 1 Hz updates.
   - Polyline routes illustrating active navigational waypoints to destination ports.
-  - Draw toolbar (top-left of map): select the polygon tool to sketch restricted zones over the water.
+  - Draw toolbar (top-right of map, Command only): draw a restricted zone, or edit and delete existing ones.
 - **Sidebar Telemetry & Control Panel**:
-  - **Fleet Overview**: List of all vessels with live status badges (`NORMAL`, `REROUTING`, `STOPPED`, `DISTRESSED`, `ARRIVED`, `STRANDED`).
+  - **Fleet Overview**: List of all vessels with live status badges (`NORMAL`, `REROUTING`, `STOPPED`, `DISTRESSED`, `ARRIVED`, `STRANDED`, `INSUFFICIENT_FUEL`, `OUT_OF_FUEL`).
   - **Vessel Details**: Real-time telemetry for selected vessel (Speed, Heading, Fuel gauge, Cargo, Lat/Long coordinates).
   - **Command Controls** (Command role only):
     - **Hold Position**: Dispatches `DirectiveStop`, commanding the vessel to halt.
     - **Resume**: Dispatches `DirectiveResume`, clearing hold state and resuming transit.
-    - **Set Course**: Select an alternative destination port from the dropdown and click **Set Course** to command a dynamic recalculation via `DirectiveNewCourse`.
+    - **Set Course**: Select an alternative destination port from the dropdown and click **Set Course** to command a dynamic recalculation via `DirectiveNewCourse`. This cancels any waypoint.
+    - **Set Waypoint**: Click the button, then a point on the map, to send the vessel through it via `DirectiveWaypoint`. Esc cancels.
 - **Real-Time Alerts Tray (Bottom Panel)**:
-  - Displays incoming `GEOFENCE_BREACH` and `PROXIMITY_WARNING` alerts.
-  - Filter by status (`All`, `Active`, `Acknowledged`, `Resolved`).
+  - Displays `GEOFENCE_BREACH`, `PROXIMITY_WARNING`, `STRANDED` and `FUEL` alerts. Captains see those about their own ship.
   - Action buttons to **Acknowledge** or **Resolve** specific alerts.
 
 ---
@@ -248,17 +271,14 @@ Once logged in, the primary operational console mounts:
 | `GET` | `/coordinates/navigableWater` | Retrieves polygon arrays defining navigable ocean boundaries |
 | `GET` | `/coordinates/ports` | Retrieves list of ports, identifiers, and geographic locations |
 | `GET` | `/coordinates/Ships` | Retrieves baseline fleet ship configuration array |
-| `POST` | `/simulator/start` | Starts the 1 Hz simulation tick loop |
-| `POST` | `/simulator/stop` | Stops the simulation tick loop |
 | `GET` | `/simulator/alerts` | Returns active alerts (append `?all=true` for full history) |
-| `POST` | `/simulator/alerts/:id/acknowledge`| Acknowledges an alert by ID |
-| `POST` | `/simulator/alerts/:id/resolve` | Resolves an alert by ID |
 | `GET` | `/simulator/zones` | Returns currently active restricted zones |
-| `POST` | `/simulator/zones` | Adds a new restricted zone with polygon coordinates |
 
 ---
 
 ### WebSocket Interface (`ws://localhost:4000`)
+
+The REST API is read-only. Changes go through these events, which check the sender's role and answer with `{ error }` if refused.
 
 #### Client-Emitted Events
 
@@ -269,14 +289,15 @@ socket.emit("stopSimulator", {});
 
 // Role Locking & Session
 socket.emit("getRoleState", {});
-socket.emit("claimRole", { role: "COMMAND" }, (res) => { /* { success, error, roleState } */ });
+socket.emit("claimRole", { role: "COMMAND" }, (res) => { /* { success, error } */ });
 socket.emit("claimRole", { role: "CAPTAIN", shipId: "MV-1" }, (res) => { /* ... */ });
 socket.emit("releaseRole", {});
 
 // Operator Directives
 socket.emit("DirectiveStop", { shipId: "MV-1" });
 socket.emit("DirectiveResume", { shipId: "MV-1" });
-socket.emit("DirectiveNewCourse", { shipId: "MV-1", portId: "PORT-C" });
+socket.emit("DirectiveNewCourse", { shipId: "MV-1", portId: "SOH-1" });
+socket.emit("DirectiveWaypoint", { shipId: "MV-1", lat: 26.0, lng: 53.5 });
 
 // Restricted Zones & Alerts
 socket.emit("NewRestrictidArea", {
@@ -284,6 +305,8 @@ socket.emit("NewRestrictidArea", {
   name: "Hazard Zone",
   coordinates: [{ lat: 24.5, long: 54.1 }, { lat: 24.6, long: 54.1 }, { lat: 24.5, long: 54.3 }]
 });
+socket.emit("UpdateRestrictedArea", { id: "zone-alpha", coordinates: [/* ... */] });
+socket.emit("DeleteRestrictedArea", { id: "zone-alpha" });
 socket.emit("getAlerts", {});
 socket.emit("acknowledgeAlert", { alertId: "alert-123" });
 socket.emit("resolveAlert", { alertId: "alert-123" });
@@ -293,7 +316,10 @@ socket.emit("resolveAlert", { alertId: "alert-123" });
 
 | Event | Payload | Frequency / Trigger |
 | :--- | :--- | :--- |
-| `fleetUpdate` | `ShipConfig[]` | Broadcast every 1 second while simulator is active |
+| `initialState` | `{ ships, zones, alerts, roleState, running, timeScale }` | Sent to each client when it connects |
+| `fleetUpdate` | `ShipConfig[]` | Every second while the simulator runs, and after directives and reroutes. `path` is included only when it changed |
+| `zones` | `RestrictedZone[]` | Broadcast whenever a zone is added, edited or deleted |
+| `simulatorState` | `{ running }` | Broadcast when the simulator starts or stops |
 | `alert` | `Alert` | Broadcast immediately when an alert is created, updated, or resolved |
 | `alerts` | `Alert[]` | Broadcast with full active alerts array on any alert state change |
 | `roleState` | `RoleState` | Broadcast to all clients whenever any role is claimed, released, or dropped |
@@ -345,7 +371,6 @@ Ship_simulator/
 ├── backend/                                # NestJS Simulation Server
 │   ├── data/
 │   │   ├── fleet.json                      # Workspace boundaries, ports, 15 ships
-│   │   ├── nav-graph.json                  # A* navigable coordinate grid
 │   │   └── originalData.json               # Original baseline dataset
 │   ├── docs/
 │   │   ├── backend_audit.md                # Feature audit & requirement matrix

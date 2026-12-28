@@ -1,39 +1,22 @@
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
-import { Gauge, Compass, MoveRight, Navigation } from "lucide-react";
+import { Gauge, Compass, MoveRight } from "lucide-react";
+import { STATUS_META } from "@/lib/ship-status";
 import { ShipConfig, Status } from "@/types/ship";
 import { useFleetStore } from "@/stores/fleetStore";
 interface ShipCardProps {
   data: ShipConfig;
 }
 
-// 1. Separate bg and text into an object structure to completely avoid .split()
-const STATUS_STYLES: Record<
-  Status,
-  { bg: string; text: string; animate?: string }
-> = {
-  [Status.NORMAL]: { bg: "bg-green-500", text: "text-green-400" },
-  [Status.REROUTING]: { bg: "bg-blue-500", text: "text-blue-400" },
-  [Status.DISTRESSED]: {
-    bg: "bg-red-500",
-    text: "text-red-400",
-    animate: "animate-pulse",
-  },
-  [Status.STOPPED]: { bg: "bg-amber-500", text: "text-amber-400" },
-  [Status.ARRIVED]: { bg: "bg-purple-500", text: "text-purple-400" },
-};
-
 export default function ShipCard({ data }: ShipCardProps) {
   const selectedShipId = useFleetStore((state) => state.selectedShipId);
   const setSelectedShipId = useFleetStore((state) => state.setSelectedShipId);
 
-  // 2. Check if THIS specific card is the selected one
+  // Check if THIS specific card is the selected one
   const isSelected = selectedShipId === data.shipId;
-  const currentStatus = data.status ?? Status.NORMAL;
-  const rawStatus = (data.status ?? "NORMAL").toUpperCase();
-
-  const styles = STATUS_STYLES[currentStatus] || STATUS_STYLES[Status.NORMAL];
-  const isDistressed = currentStatus === Status.DISTRESSED;
+  const { icon: StatusIcon, label, text } = STATUS_META[data.status];
+  const isDistressed = data.status === Status.DISTRESSED;
+  const fuelPercent = (data.fuel / data.fuelCapacity) * 100;
 
   return (
     <Card
@@ -53,13 +36,13 @@ export default function ShipCard({ data }: ShipCardProps) {
             {data.name}
           </div>
           <div
-            className={`flex items-center gap-1.5 text-xs font-medium tracking-wider ${styles.text}`}
+            className={`flex items-center gap-1.5 text-xs font-medium tracking-wider ${text}`}
           >
-            <Navigation
-              className={`w-3 h-3 rotate-45 fill-current ${isDistressed ? "animate-bounce" : ""}`}
+            <StatusIcon
+              className={`w-3 h-3 ${isDistressed ? "animate-bounce" : ""}`}
             />
             <span className="text-sm font-bold uppercase tracking-wide">
-              {currentStatus}
+              {label}
             </span>
           </div>
         </div>
@@ -87,11 +70,11 @@ export default function ShipCard({ data }: ShipCardProps) {
         {/* Row 3: Fuel/Progress */}
         <div className="space-y-1 pt-1">
           <Progress
-            value={data.fuel}
+            value={fuelPercent}
             className={`h-1 bg-slate-100/10 [&>div]:bg-white`}
           />
           <div className="text-right text-xs font-semibold text-slate-500">
-            {data.fuel}% Fuel
+            {Math.round(data.fuel).toLocaleString("en")} t fuel
           </div>
         </div>
       </CardContent>

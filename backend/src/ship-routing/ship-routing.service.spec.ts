@@ -1,84 +1,102 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import {
+  createSafetyBuffer,
+  isPointInRing,
+  LatLngTuple,
+  segmentCrossesRing,
+} from '../utils/geoMath';
 import { ShipRoutingService } from './ship-routing.service';
-import { Ship, Status } from '../simulator/ship/ship.model';
-import { createNavigableGrid } from '../utils/convertPolygonToGrid';
+
+const scenario = JSON.parse(
+  readFileSync(join(__dirname, '../../data/fleet.json'), 'utf-8'),
+) as {
+  navigableWater: LatLngTuple[];
+  ports: { id: string; position: LatLngTuple }[];
+  fleet: { shipId: string; position: LatLngTuple; destination: string }[];
+};
+const port = (id: string) => scenario.ports.find((p) => p.id === id)!.position;
+
+/** A buffered box, as the simulator would pass it. */
+const box = (south: number, north: number, west: number, east: number) =>
+  createSafetyBuffer([
+    { lat: south, lng: west },
+    { lat: north, lng: west },
+    { lat: north, lng: east },
+    { lat: south, lng: east },
+  ]);
 
 describe('ShipRoutingService', () => {
   let service: ShipRoutingService;
 
   beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [ShipRoutingService],
-    }).compile();
-
-    service = module.get<ShipRoutingService>(ShipRoutingService);
-    await service.loadNavGraph();
+    service = new ShipRoutingService();
+    await service.onModuleInit();
   });
 
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+  it.each(scenario.fleet)(
+    'routes $shipId to its port without leaving the water',
+    ({ position, destination }) => {
+      const path = service.calculatePath(position, port(destination));
+      expect(path.at(-1)).toEqual(port(destination));
+
+      const points = [position, ...path];
+      points.slice(1).forEach((point, i) => {
+        expect(
+          segmentCrossesRing(points[i], point, scenario.navigableWater),
+        ).toBe(false);
+      });
+    },
+  );
+
+  it('connects every pair of ports', () => {
+    for (const from of scenario.ports) {
+      for (const to of scenario.ports) {
+        expect(
+          service.calculatePath(from.position, to.position).length,
+        ).toBeGreaterThan(0);
+      }
+    }
   });
 
-  it('should calculate a path between two coordinates', () => {
-    // Test known coordinates in navigable waters
-    const start: [number, number] = [22.80, 59.80];
-    const end: [number, number] = [22.80, 59.90];
-    const path = service.calculatePath(start, end);
-    expect(Array.isArray(path)).toBe(true);
-    expect(path.length).toBeGreaterThan(0);
+  it('avoids a zone small enough to fit between grid nodes', () => {
+    const start: LatLngTuple = [25.7, 53.0];
+    const path = service.calculatePath(start, port('MCT-1'));
+    const lat = (path[8][0] + path[9][0]) / 2;
+    const lng = (path[8][1] + path[9][1]) / 2;
+    const zone = box(lat - 0.02, lat + 0.02, lng - 0.02, lng + 0.02);
+    expect(service.isPathClear(start, path, zone)).toBe(false);
+
+    service.setZones([zone]);
+    const detour = service.calculatePath(start, port('MCT-1'));
+    expect(detour.length).toBeGreaterThan(0);
+    expect(service.isPathClear(start, detour, zone)).toBe(true);
   });
 
-  it('should check if ship path intersects restricted area', () => {
-    const ship = new Ship({
-      shipId: 'MV-TEST',
-      name: 'Tester',
-      destination: 'MCT-1',
-      position: [26.55, 56.2],
-      speed: 15,
-      heading: 105,
-      fuel: 5000,
-      cargo: 'crude oil',
-      status: Status.NORMAL,
-      hasPathChanged: false,
-    });
-
-    ship.setPath([
-      [26.55, 56.2],
-      [26.0, 56.5],
-      [25.0, 57.0],
-    ]);
-
-    const intersectingZone = {
-      coordinates: [
-        { lat: 25.9, long: 56.4, lng: 56.4 },
-        { lat: 26.1, long: 56.4, lng: 56.4 },
-        { lat: 26.1, long: 56.6, lng: 56.6 },
-        { lat: 25.9, long: 56.6, lng: 56.6 },
-      ],
-    };
-
-    const isValid = service.checkIfPathIsValid(ship, intersectingZone as any);
-    expect(isValid).toBe(false);
+  it('finds no path to a port covered by a zone', () => {
+    service.setZones([box(23.6, 24.3, 58.1, 58.95)]);
+    expect(service.calculatePath([26.55, 56.2], port('MCT-1'))).toEqual([]);
   });
 
-  it('should reset to clean nav-graph from fleet.json on startup discarding prior zones', async () => {
-    // 1. Modify nav-graph with a restricted area cut out
-    const restrictedArea = [
-      { lat: 22.75, lng: 59.75 },
-      { lat: 22.85, lng: 59.75 },
-      { lat: 22.85, lng: 59.95 },
-      { lat: 22.75, lng: 59.95 },
-    ];
-    await createNavigableGrid(restrictedArea);
-    await service.loadNavGraph();
-    const restrictedNodeCount = Object.keys((service as any).navGraph).length;
+  it('leads a ship out of a zone without going back in', () => {
+    const start: LatLngTuple = [25.7, 53.0];
+    const zone = box(25.4, 26.0, 52.7, 53.3);
+    service.setZones([zone]);
 
-    // 2. Call resetToCleanNavGraph() as happens on server startup
-    await service.resetToCleanNavGraph();
-    const cleanNodeCount = Object.keys((service as any).navGraph).length;
+    const path = service.calculatePath(start, port('MCT-1'));
+    const inside = path.map((point) => isPointInRing(point, zone));
+    const exit = inside.indexOf(false);
+    expect(path.at(-1)).toEqual(port('MCT-1'));
+    expect(service.isPathClear(path[exit], path.slice(exit + 1), zone)).toBe(
+      true,
+    );
+  });
 
-    // Clean fleet grid should restore the excluded nodes
-    expect(cleanNodeCount).toBeGreaterThan(restrictedNodeCount);
-    expect(cleanNodeCount).toBe(1819);
+  it('restores the full grid when zones are removed', () => {
+    const before = service.getNodeCount();
+    service.setZones([box(25, 26, 52, 53)]);
+    expect(service.getNodeCount()).toBeLessThan(before);
+    service.setZones([]);
+    expect(service.getNodeCount()).toBe(before);
   });
 });

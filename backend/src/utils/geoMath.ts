@@ -103,3 +103,109 @@ export function isPointInZone(
   return turf.booleanPointInPolygon(pt, poly);
 }
 
+/** A [lat, lng] pair, the format used for paths, ports and grid polygons. */
+export type LatLngTuple = [number, number];
+
+/** Ray-casting test for a [lat, lng] point against a [lat, lng] ring. */
+export function isPointInRing(
+  [lat, lng]: LatLngTuple,
+  ring: LatLngTuple[],
+): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [latI, lngI] = ring[i];
+    const [latJ, lngJ] = ring[j];
+    if (
+      latI > lat !== latJ > lat &&
+      lng < ((lngJ - lngI) * (lat - latI)) / (latJ - latI) + lngI
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** True if the segment a-b crosses any edge of the ring. */
+export function segmentCrossesRing(
+  a: LatLngTuple,
+  b: LatLngTuple,
+  ring: LatLngTuple[],
+): boolean {
+  const side = (p: LatLngTuple, q: LatLngTuple, r: LatLngTuple) =>
+    (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const c = ring[j];
+    const d = ring[i];
+    if (
+      side(a, b, c) * side(a, b, d) < 0 &&
+      side(c, d, a) * side(c, d, b) < 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True if any part of the segment a-b lies inside the ring. */
+export function segmentTouchesArea(
+  a: LatLngTuple,
+  b: LatLngTuple,
+  ring: LatLngTuple[],
+): boolean {
+  return (
+    isPointInRing(a, ring) ||
+    isPointInRing(b, ring) ||
+    segmentCrossesRing(a, b, ring)
+  );
+}
+
+/** Flat-earth distance in nautical miles; accurate enough for short legs. */
+export function legNm(a: LatLngTuple, b: LatLngTuple): number {
+  const midLat = ((a[0] + b[0]) / 2) * (Math.PI / 180);
+  return Math.hypot(b[0] - a[0], (b[1] - a[1]) * Math.cos(midLat)) * 60;
+}
+
+/** Compass bearing in degrees (0 = north, 90 = east). */
+export function compassHeading(a: LatLngTuple, b: LatLngTuple): number {
+  const midLat = ((a[0] + b[0]) / 2) * (Math.PI / 180);
+  const angle =
+    Math.atan2((b[1] - a[1]) * Math.cos(midLat), b[0] - a[0]) * (180 / Math.PI);
+  return Math.round(angle + 360) % 360;
+}
+
+/**
+ * Accepts a flat or ring-nested list of {lat, lng|long} points and returns a
+ * clean open ring. Throws if it is not a usable polygon.
+ */
+export function parseZoneCoordinates(input: unknown): LatLngInput[] {
+  const list =
+    Array.isArray(input) && Array.isArray(input[0]) ? input[0] : input;
+  if (!Array.isArray(list)) {
+    throw new Error('Zone coordinates must be a list of points.');
+  }
+
+  const points = (list as LatLngInput[]).map((p) => ({
+    lat: Number(p?.lat),
+    lng: Number(p?.lng ?? p?.long),
+  }));
+  if (points.some((p) => !Number.isFinite(p.lat) || !Number.isFinite(p.lng))) {
+    throw new Error('Zone coordinates must have numeric lat and lng values.');
+  }
+
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (points.length > 1 && first.lat === last.lat && first.lng === last.lng) {
+    points.pop();
+  }
+  if (points.length < 3) {
+    throw new Error('A zone needs at least three points.');
+  }
+
+  const ring = [...points, points[0]].map((p) => [p.lng, p.lat]);
+  const polygon = turf.polygon([ring]);
+  if (turf.area(polygon) === 0 || turf.kinks(polygon).features.length > 0) {
+    throw new Error('Zone edges must not cross each other.');
+  }
+  return points;
+}

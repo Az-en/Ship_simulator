@@ -14,7 +14,10 @@ socket.on('connect', () => {
     //     console.log(' Broadcast [fleetUpdate] received:', fleetSnapshot);
     //   });
 
-    // 2. Trigger 'startSimulator'
+    // 2. Claim Command (required for simulator controls), then start
+    socket.emit('claimRole', { role: 'COMMAND' }, (ackResponse) => {
+        console.log(' Server Response [claimRole]:', ackResponse);
+    });
     console.log('Emitting: startSimulator');
     socket.emit('startSimulator', (ackResponse) => {
         // NestJS returns value directly in callback acknowledgement

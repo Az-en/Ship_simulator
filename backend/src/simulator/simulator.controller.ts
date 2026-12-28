@@ -1,15 +1,8 @@
-import {
-  Body,
-  Controller,
-  Get,
-  NotFoundException,
-  Param,
-  Post,
-  Query,
-} from '@nestjs/common';
-import { SimulatorService, RestrictidAreaType } from './simulator.service';
+import { Controller, Get, Query } from '@nestjs/common';
 import { AlertsService } from './alerts/alerts.service';
+import { SimulatorService } from './simulator.service';
 
+/** Read-only: changes go through the gateway, which checks roles. */
 @Controller('simulator')
 export class SimulatorController {
   constructor(
@@ -25,41 +18,8 @@ export class SimulatorController {
     return this.alertsService.getActiveAlerts();
   }
 
-  @Post('alerts/:id/acknowledge')
-  acknowledgeAlert(@Param('id') id: string) {
-    const alert = this.alertsService.acknowledgeAlert(id);
-    if (!alert) {
-      throw new NotFoundException(`Alert with ID "${id}" not found`);
-    }
-    return { status: 'Acknowledged', alert };
-  }
-
-  @Post('alerts/:id/resolve')
-  resolveAlert(@Param('id') id: string) {
-    const alert = this.alertsService.resolveAlert(id);
-    if (!alert) {
-      throw new NotFoundException(`Alert with ID "${id}" not found`);
-    }
-    return { status: 'Resolved', alert };
-  }
-
   @Get('zones')
   getRestrictedZones() {
     return this.simulatorService.getRestrictedZones();
-  }
-
-  @Post('zones')
-  async addRestrictedZone(@Body() data: RestrictidAreaType) {
-    return await this.simulatorService.handleNewArea(data);
-  }
-
-  @Post('start')
-  startSimulation() {
-    return this.simulatorService.startSimulation();
-  }
-
-  @Post('stop')
-  stopSimulation() {
-    return this.simulatorService.stopSimulation();
   }
 }

@@ -1,56 +1,9 @@
 "use client";
 
-import {
-  MousePointerClick,
-  Navigation,
-  Anchor,
-  Route,
-  Siren,
-  CircleStop,
-} from "lucide-react";
-import { ShipConfig, Status } from "@/types/ship";
+import { MousePointerClick } from "lucide-react";
+import { STATUS_META } from "@/lib/ship-status";
+import { ShipConfig } from "@/types/ship";
 import { useCoordinatesStore } from "@/stores/coordinatesStore";
-
-// Mapping for Status Icons
-const STATUS_ICON: Record<Status, any> = {
-  [Status.NORMAL]: Navigation,
-  [Status.REROUTING]: Route,
-  [Status.DISTRESSED]: Siren,
-  [Status.STOPPED]: CircleStop,
-  [Status.ARRIVED]: Anchor,
-};
-
-// Mapping for Status Colors/Styles
-const STATUS_STYLES: Record<
-  Status,
-  { label: string; text: string; bg: string }
-> = {
-  [Status.NORMAL]: {
-    label: "Normal",
-    text: "text-green-400 border-green-500/30",
-    bg: "bg-green-500/10",
-  },
-  [Status.REROUTING]: {
-    label: "Rerouting",
-    text: "text-blue-400 border-blue-500/30",
-    bg: "bg-blue-500/10",
-  },
-  [Status.DISTRESSED]: {
-    label: "Distressed",
-    text: "text-red-400 border-red-500/30 animate-pulse",
-    bg: "bg-red-500/10",
-  },
-  [Status.STOPPED]: {
-    label: "Stopped",
-    text: "text-amber-400 border-amber-500/30",
-    bg: "bg-amber-500/10",
-  },
-  [Status.ARRIVED]: {
-    label: "Arrived",
-    text: "text-purple-400 border-purple-500/30",
-    bg: "bg-purple-500/10",
-  },
-};
 
 function Field({
   label,
@@ -92,17 +45,8 @@ export function ShipDetailsPanel({ ship }: { ship: ShipConfig | null }) {
     );
   }
 
-  // Handle conversion of casing just in case
-  const rawStatus = (ship.status || Status.NORMAL).toString().toLowerCase();
-  let currentStatus = Status.NORMAL;
-  if (rawStatus === "rerouting") currentStatus = Status.REROUTING;
-  else if (rawStatus === "distressed") currentStatus = Status.DISTRESSED;
-  else if (rawStatus === "stopped") currentStatus = Status.STOPPED;
-  else if (rawStatus === "arrived") currentStatus = Status.ARRIVED;
-
-  const statusMeta =
-    STATUS_STYLES[currentStatus] || STATUS_STYLES[Status.NORMAL];
-  const Icon = STATUS_ICON[currentStatus] || STATUS_ICON[Status.NORMAL];
+  const statusMeta = STATUS_META[ship.status];
+  const Icon = statusMeta.icon;
 
   const destPort = ports.find(
     (p) => p.id === ship.destination || p.name === ship.destination,
@@ -119,7 +63,7 @@ export function ShipDetailsPanel({ ship }: { ship: ShipConfig | null }) {
           <p className="font-mono text-[11px] text-slate-500">{ship.shipId}</p>
         </div>
         <span
-          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${statusMeta.text} ${statusMeta.bg}`}
+          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${statusMeta.text} ${statusMeta.badge}`}
         >
           <Icon className="size-3" aria-hidden="true" />
           {statusMeta.label}
@@ -130,8 +74,15 @@ export function ShipDetailsPanel({ ship }: { ship: ShipConfig | null }) {
         <Field label="Cargo" value={ship.cargo} />
         <Field label="Speed" value={`${ship.speed} kn`} mono />
         <Field label="Heading" value={`${ship.heading}°`} mono />
-        <Field label="Destination" value={destLabel} />
-        <Field label="Fuel Remaining" value={`${ship.fuel}%`} mono />
+        <Field
+          label="Destination"
+          value={ship.waypoint ? `${destLabel} via waypoint` : destLabel}
+        />
+        <Field label="Fuel Remaining" value={`${ship.fuel.toLocaleString("en")} t`} mono />
+        <Field
+          label="Fuel to Destination"
+          value={ship.canReachDestination ? "Sufficient" : "Not enough"}
+        />
         <Field
           label="Latitude"
           value={`${ship.position[0].toFixed(4)}° N`}

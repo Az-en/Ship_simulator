@@ -1,37 +1,47 @@
 "use client";
-import { Anchor, Radio } from "lucide-react";
-import { useFleetStore } from "@/stores/fleetStore";
-import { useRoleStore } from "@/stores/role";
+
+import { useEffect, useState } from "react";
+import { Anchor, LogOut, Radio } from "lucide-react";
+import { AlertAlarm } from "@/components/alert-alarm";
+import { sendToServer, useFleetStore } from "@/stores/fleetStore";
+import { Role, useRoleStore } from "@/stores/role";
+
+function UtcClock() {
+  const [time, setTime] = useState("--:--:--");
+
+  useEffect(() => {
+    const timer = setInterval(
+      () => setTime(new Date().toISOString().slice(11, 19)),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <div className="flex flex-col items-end justify-center leading-none">
+      <span className="text-xl text-white font-mono font-bold tracking-wider">
+        {time}
+      </span>
+      <span className="text-[10px] text-gray-500 font-bold tracking-widest mt-1">
+        UTC · ZULU
+      </span>
+    </div>
+  );
+}
+
 export default function TopBar() {
   const role = useRoleStore((state) => state.role);
   const captainShipId = useRoleStore((state) => state.captainShipId);
-  const setCommand = useRoleStore((state) => state.setCommand);
-  const setCaptain = useRoleStore((state) => state.setCaptain);
-  const setCaptainShipId = useRoleStore((state) => state.setCaptainShipId);
+  const releaseRole = useRoleStore((state) => state.releaseRole);
   const isConnected = useFleetStore((state) => state.isConnected);
-  const startSimulator = useFleetStore((state) => state.startSimulator);
-
-  const REAL_SHIPS = [
-    { id: "MV-1", name: "Aurora" },
-    { id: "MV-2", name: "Borealis" },
-    { id: "MV-3", name: "Cygnus" },
-    { id: "MV-4", name: "Dragon" },
-    { id: "MV-5", name: "Emerald" },
-    { id: "MV-6", name: "Falcon" },
-    { id: "MV-7", name: "Gharial" },
-    { id: "MV-8", name: "Halcyon" },
-    { id: "MV-9", name: "Iris" },
-    { id: "MV-10", name: "Jade" },
-    { id: "MV-11", name: "Kite" },
-    { id: "MV-12", name: "Lotus" },
-    { id: "MV-13", name: "Mirage" },
-    { id: "MV-14", name: "Nova" },
-    { id: "MV-15", name: "Orca" },
-  ];
+  const isRunning = useFleetStore((state) => state.isRunning);
+  const captainShipName = useFleetStore(
+    (state) => state.fleetUpdates.find((s) => s.shipId === captainShipId)?.name,
+  );
+  const isCommand = role === Role.COMMAND;
 
   return (
     <div className="h-16 w-full flex items-center justify-between bg-gray-950 border-b border-gray-800 px-6">
-      {/* Left Side: Logo/Brand */}
       <div className="flex items-center gap-2">
         <Anchor className="h-6 w-6 text-emerald-400" />
         <span className="text-white font-semibold text-lg tracking-wider">
@@ -40,61 +50,37 @@ export default function TopBar() {
       </div>
 
       <div className="flex items-center gap-6">
-        {role === "COMMAND" ? (
+        {isCommand && (
           <button
-            onClick={startSimulator}
-            className="px-4 py-1.5 bg-gray-900/50 border border-gray-800 rounded-xl p-1 text-sm font-medium hover:bg-gray-800/80 transition-colors"
+            type="button"
+            onClick={() =>
+              sendToServer(isRunning ? "stopSimulator" : "startSimulator")
+            }
+            className="px-4 py-1.5 bg-gray-900/50 border border-gray-800 rounded-xl text-sm font-medium hover:bg-gray-800/80 transition-colors"
           >
-            Start Simulator
+            {isRunning ? "Pause Simulator" : "Start Simulator"}
           </button>
-        ) : (
-          <div className="flex items-center gap-2 bg-gray-900/50 border border-orange-900/60 rounded-xl px-3 py-1.5 text-sm">
-            <span className="text-orange-400 font-bold uppercase tracking-wider text-[10px] font-mono">
-              Commanding:
-            </span>
-            <select
-              value={captainShipId || ""}
-              onChange={(e) => setCaptainShipId(e.target.value)}
-              className="bg-transparent text-white font-semibold outline-none border-none cursor-pointer pr-4 text-xs focus:ring-0"
-            >
-              {REAL_SHIPS.map((ship) => (
-                <option
-                  key={ship.id}
-                  value={ship.id}
-                  className="bg-gray-950 text-white"
-                >
-                  {ship.name} ({ship.id})
-                </option>
-              ))}
-            </select>
-          </div>
         )}
 
-        <div className="flex items-center bg-gray-900/50 border border-gray-800 rounded-xl p-1 text-sm font-medium">
-          <button
-            onClick={() => setCommand()}
-            className={`px-4 py-1.5 rounded-lg font-bold transition-all duration-200 ${
-              role === "COMMAND"
-                ? "bg-gray-200 text-gray-900 shadow"
-                : "text-gray-400 hover:text-white"
-            }`}
-          >
-            Command
-          </button>
+        <span
+          className={`bg-gray-900/50 border border-gray-800 rounded-xl px-4 py-2 text-xs font-bold uppercase tracking-wider ${isCommand ? "text-blue-400" : "text-orange-400"}`}
+        >
+          {isCommand
+            ? "Command"
+            : `Captain: ${captainShipName ?? ""} (${captainShipId})`}
+        </span>
 
-          <button
-            onClick={() => setCaptain()}
-            className={`px-4 py-1.5 rounded-lg font-bold transition-all duration-200 ${
-              role === "CAPTAIN"
-                ? "bg-gray-200 text-gray-900 shadow"
-                : "text-gray-400 hover:text-white"
-            }`}
-          >
-            Captain
-          </button>
-        </div>
+        <AlertAlarm />
 
-        {/* 2. Link Status Badge */}
+        <button
+          type="button"
+          onClick={releaseRole}
+          className="flex items-center gap-1.5 px-4 py-1.5 bg-red-950/40 border border-red-900/60 rounded-xl text-sm text-red-400 hover:bg-red-900/40 transition-colors"
+        >
+          <LogOut className="size-3.5" aria-hidden="true" />
+          Log Out
+        </button>
+
         <div className="flex items-center gap-2 bg-gray-900/50 border border-gray-800 rounded-xl px-4 py-2 text-sm font-semibold text-white">
           <Radio
             className={`h-4 w-4 ${isConnected ? "text-emerald-500 animate-pulse" : "text-rose-500"}`}
@@ -102,25 +88,9 @@ export default function TopBar() {
           <span className={!isConnected ? "text-rose-400" : ""}>
             {isConnected ? "Link Secure" : "Link Not Working"}
           </span>
-          <span className="relative flex h-2 w-2 ml-1">
-            {isConnected && (
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-            )}
-            <span
-              className={`relative inline-flex rounded-full h-2 w-2 ${isConnected ? "bg-emerald-500" : "bg-rose-500"}`}
-            />
-          </span>
         </div>
 
-        {/* 3. UTC / ZULU Clock */}
-        <div className="flex flex-col items-end justify-center leading-none">
-          <span className="text-xl text-white font-mono font-bold tracking-wider">
-            13:17:07
-          </span>
-          <span className="text-[10px] text-gray-500 font-bold tracking-widest mt-1">
-            UTC · ZULU
-          </span>
-        </div>
+        <UtcClock />
       </div>
     </div>
   );

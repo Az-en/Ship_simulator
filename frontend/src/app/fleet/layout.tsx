@@ -1,13 +1,27 @@
-// layout.tsx
+"use client";
+
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 import TopBar from "@/components/topBar";
 import Sidebar from "@/components/Sidebar";
 import AlertsPanel from "@/components/alerts-panel";
+import { useRoleStore } from "@/stores/role";
 
 export default function FleetLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const router = useRouter();
+  const role = useRoleStore((state) => state.role);
+
+  // Without a role (after a refresh or log out), go back to role selection
+  useEffect(() => {
+    if (!role) router.replace("/");
+  }, [role, router]);
+
+  if (!role) return null;
+
   return (
     <div className="flex flex-col h-screen w-full bg-gray-950 text-slate-100 overflow-hidden">
       <TopBar />
